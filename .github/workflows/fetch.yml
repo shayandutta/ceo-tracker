@@ -1,0 +1,33 @@
+name: Find leads
+
+on:
+  schedule:
+    - cron: '30 1 * * *' # daily, 07:00 IST
+  workflow_dispatch: {}  # also started by the app's "Find leads now" button
+
+concurrency:
+  group: fetch-leads
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore page cache
+        uses: actions/cache@v4
+        with:
+          path: fetcher/.cache
+          key: leads-cache-${{ github.run_id }}
+          restore-keys: leads-cache-
+      - name: Fetch, score and push leads
+        run: node fetcher/run.js
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+          APOLLO_API_KEY: ${{ secrets.APOLLO_API_KEY }}
+          HUNTER_API_KEY: ${{ secrets.HUNTER_API_KEY }}

@@ -1,0 +1,33 @@
+// Timezone helpers without any library.
+
+export function zonedParts(date, timeZone) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short',
+  });
+  const p = Object.fromEntries(fmt.formatToParts(date).map((x) => [x.type, x.value]));
+  return {
+    year: +p.year, month: +p.month, day: +p.day,
+    hour: +p.hour, minute: +p.minute, second: +p.second,
+    weekday: p.weekday, // Mon, Tue, ...
+  };
+}
+
+// UTC instant of 00:00 today in the given timezone.
+export function startOfDayUtc(date, timeZone) {
+  const p = zonedParts(date, timeZone);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  const offsetMs = asUtc - Math.floor(date.getTime() / 1000) * 1000;
+  return new Date(Date.UTC(p.year, p.month - 1, p.day) - offsetMs);
+}
+
+export function windowState(settings, now = new Date()) {
+  const p = zonedParts(now, settings.timezone);
+  const weekend = p.weekday === 'Sat' || p.weekday === 'Sun';
+  const minutes = p.hour * 60 + p.minute;
+  const start = settings.window_start * 60;
+  const end = settings.window_end * 60;
+  const inWindow = minutes >= start && minutes < end && !(settings.weekdays_only && weekend);
+  return { inWindow, minutesLeft: inWindow ? end - minutes : 0, local: p };
+}

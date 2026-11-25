@@ -1,0 +1,179 @@
+// App settings live in D1 as one JSON row; these defaults fill any gaps.
+export const DEFAULTS = {
+  // Sending
+  paused: true, // starts paused so nothing goes out until you've reviewed the setup
+  auto_send: false, // false = you approve each email in the Review tab
+  daily_cap: 30,
+  timezone: 'America/New_York', // most YC startups are US based; switch to Asia/Kolkata etc.
+  window_start: 9,
+  window_end: 17,
+  weekdays_only: true,
+  min_score: 45,
+  min_email_confidence: 50,
+  followup_enabled: true,
+  followup_days: 5,
+
+  // Targeting (read by the lead fetcher)
+  max_team_size: 50,
+  remote_only: true, // only roles you can do remotely from my_country
+  my_country: 'India',
+  min_salary_usd: 25000, // drop roles whose posted pay is below this (USD/yr)
+  require_money_signal: true, // drop companies with no posted pay, no funding evidence and under 8 people
+  target_locations: ['Remote', 'India'],
+  needs_visa: true,
+  years_experience: '1.5 years',
+  keywords_extra: [],
+  exclude_domains: [],
+  exclude_companies: [],
+  apollo_monthly_credits: 80, // free plan showed 95; keep a small buffer for manual use
+  hunter_monthly_credits: 20,
+
+  // Your profile (used in the email)
+  my_name: '',
+  my_role: 'software engineer',
+  my_stack: '',
+  my_highlight: '',
+  resume_link: '',
+  github: '',
+  linkedin: '',
+  portfolio: '',
+
+  // Templates
+  subject: 'Software engineer keen to join {company}',
+  body: `Hi {first_name},
+
+I came across {company} and really like what you're building: {one_liner}.{role_hint}
+
+I'm a {my_role} with {years_experience} of experience, mostly working with {my_stack}. {my_highlight}
+
+Do you have an opening on the team, now or in the next few months? I'm happy to do a take-home or a short paid trial so you can see how I work.
+
+Resume: {resume_link}
+GitHub: {github}
+LinkedIn: {linkedin}
+
+Thanks,
+{my_name}
+
+If this isn't relevant, just reply "no" and I won't email again.`,
+  followup_body: `Hi {first_name},
+
+Bumping this in case it got buried. I'd love to help {company} ship, and I'm happy to start with a small trial task.
+
+Thanks,
+{my_name}`,
+};
+
+export async function loadSettings(db) {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'app'").first();
+  let saved = {};
+  if (row) {
+    try { saved = JSON.parse(row.value); } catch { saved = {}; }
+  }
+  return { ...DEFAULTS, ...saved };
+}
+
+export async function saveSettings(db, patch) {
+  const current = await loadSettings(db);
+  const next = { ...current };
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (k in DEFAULTS) next[k] = coerce(DEFAULTS[k], v);
+  }
+  await db
+    .prepare("INSERT INTO settings (key, value) VALUES ('app', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(next))
+    .run();
+  return next;
+}
+
+function coerce(def, v) {
+  if (typeof def === 'boolean') return v === true || v === 'true' || v === 1 || v === 'on';
+  if (typeof def === 'number') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : def;
+  }
+  if (Array.isArray(def)) {
+    if (Array.isArray(v)) return v.map(String).map((s) => s.trim()).filter(Boolean);
+    return String(v || '').split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+  }
+  return String(v ?? '');
+}
+
+// ---------- Template rendering ----------
+
+function firstName(contact) {
+  const f = (contact?.first_name || '').trim();
+  if (f && /^[\p{L}'-]{2,}$/u.test(f)) return f[0].toUpperCase() + f.slice(1);
+  return 'there';
+}
+
+function cleanOneLiner(s, company) {
+  let t = String(s || '').trim().replace(/\s+/g, ' ').replace(/[.!\s]+$/, '');
+  if (!t) return `what ${company} is building`;
+  if (t.length > 140) t = t.slice(0, 137).replace(/\s\S*$/, '') + '...';
+  // lower-case the first letter unless it looks like an acronym or proper noun run
+  if (/^[A-Z][a-z]/.test(t)) t = t[0].toLowerCase() + t.slice(1);
+  return t;
+}
+
+function bestJob(company) {
+  let jobs = [];
+  try { jobs = JSON.parse(company?.jobs || '[]'); } catch { jobs = []; }
+  return jobs.find((j) => j.fit === 'good') || null;
+}
+
+export function templateVars(settings, company, contact) {
+  const job = bestJob(company);
+  return {
+    first_name: firstName(contact),
+    company: company?.name || 'your team',
+    one_liner: cleanOneLiner(company?.one_liner, company?.name || 'your team'),
+    role_hint: job ? ` I noticed you're hiring for ${job.title}.` : '',
+    my_name: settings.my_name,
+    my_role: settings.my_role,
+    my_stack: settings.my_stack,
+    my_highlight: settings.my_highlight,
+    years_experience: settings.years_experience,
+    resume_link: settings.resume_link,
+    github: settings.github,
+    linkedin: settings.linkedin,
+    portfolio: settings.portfolio,
+  };
+}
+
+// Replaces {vars}. A "Label: {var}" line whose var is empty is dropped entirely,
+// so an unset GitHub link doesn't leave a dangling "GitHub:" line.
+export function renderTemplate(tpl, vars) {
+  const lines = String(tpl || '').split('\n');
+  const out = [];
+  for (const line of lines) {
+    let hadEmpty = false;
+    const rendered = line.replace(/\{(\w+)\}/g, (m, k) => {
+      if (!(k in vars)) return m;
+      const v = String(vars[k] ?? '');
+      if (!v.trim()) { hadEmpty = true; return ''; }
+      return v;
+    });
+    if (hadEmpty && /^[\w ]{1,20}:\s*$/.test(rendered.trim())) continue;
+    out.push(rendered.replace(/ +$/, '').replace(/ {2,}/g, ' '));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function renderEmail(settings, company, contact, override = {}) {
+  const vars = templateVars(settings, company, contact);
+  return {
+    subject: renderTemplate(override.subject || settings.subject, vars),
+    body: renderTemplate(override.body || settings.body, vars),
+  };
+}
+
+// Fields that must be filled before anything is sent.
+export function missingProfile(s) {
+  const need = { my_name: 'your name', my_stack: 'your main stack', resume_link: 'a resume link' };
+  return Object.entries(need).filter(([k]) => !String(s[k] || '').trim()).map(([, label]) => label);
+}
+
+export function renderFollowup(settings, company, contact) {
+  return renderTemplate(settings.followup_body, templateVars(settings, company, contact));
+}

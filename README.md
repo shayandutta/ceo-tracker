@@ -1,0 +1,96 @@
+# Cold Start
+
+A private phone app (PWA) that finds early-stage AI and software startups, ranks them for a 1–2 year engineer
+(small team, good pay, roles that fit), finds a founder's email, and sends your email from your own Gmail
+at a safe pace. Everything runs on free tiers.
+
+```
+GitHub Actions (daily, free)            Cloudflare Worker (free)                    Your phone
+  fetcher/run.js                          /api/*   app API + ingest                   Cold Start PWA
+  YC · HN Who's Hiring · Remote OK  --->  cron */15  send queue (Gmail API)   <---->  Today · Review · Leads
+  Remotive · Ashby/Greenhouse/Lever       cron :07/:37 replies + bounces              Replies · Setup
+  Apollo · Hunter · pattern+MX            D1 database
+```
+
+## What gets kept
+A company is kept only if all of these are true (each can be changed in Setup):
+1. **AI or software.**
+2. **Remote, and open to your country.** "Remote (US)" or "SF / Remote" is dropped. Plain "Remote" is kept but marked *region not stated*.
+3. **It can pay.** There's a posted salary above your minimum, funding evidence (amount raised, stage, named investors, YC or Apollo data), or 8+ people on the team.
+
+Ranking after that: pay, remote-to-India fit, funding, roles open to 1–2 years, team size, then how reliable the email is. YC is only one funding signal among several.
+
+## Lead sources
+
+| Source | What it adds | Cost |
+|---|---|---|
+| YC directory (yc-oss) + YC company pages | Team size, batch, founders, job posts with salary, minimum experience, visa | Free |
+| HN "Who is hiring" (last 2 months) | Posts written by the company, often with a direct email and salary | Free |
+| Himalayas (search limited to jobs open to your country) | Remote roles with pay, seniority and country limits | Free |
+| Remote OK, Remotive, Jobicy, We Work Remotely, Working Nomads | Remote engineering jobs, many with salaries | Free |
+| Ashby / Greenhouse / Lever boards | Open roles (Ashby often includes pay) | Free |
+| Apollo | Founder search (free), email reveal (~1 credit), discovery of small companies hiring engineers | Free plan credits |
+| Hunter | Email finder fallback | 25 free a month |
+| first@domain + MX check | Last-resort guess for 2–30 person teams (marked "Guessed") | Free |
+
+## Setup
+
+### 1. Accounts and keys (you)
+1. **Apollo:** Settings → Integrations → API → *Create new key* → turn on **Set as master key**.
+2. **Hunter (optional):** sign up at hunter.io → API → copy the key.
+3. **Cloudflare:** create a free account.
+4. **GitHub:** create a **private** repo, for example `cold-start`.
+5. **Google Cloud (Gmail sending):**
+   1. console.cloud.google.com → new project → *APIs & Services* → enable **Gmail API**.
+   2. *OAuth consent screen* → External → fill the app name and your email → add yourself under *Test users*.
+   3. Then click **Publish app** (status "In production"). In "Testing" mode Google expires your sign-in after 7 days.
+      Leave it unverified: you'll see a "Google hasn't verified this app" warning, which is fine for your own account.
+   4. *Credentials* → *Create credentials* → OAuth client ID → **Desktop app** → copy the client ID and secret.
+
+### 2. Local
+```bash
+npm install
+cp .env.example .env        # fill APOLLO_API_KEY, HUNTER_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+npm run fetch:dry           # optional: see your top leads without sending anything
+npm run gmail:auth          # sign in with the Gmail you'll send from; prints a refresh token
+```
+
+### 3. Deploy to Cloudflare
+```bash
+npx wrangler login
+npx wrangler d1 create ceo-outreach        # paste the database_id into wrangler.toml
+npm run db:init
+npx wrangler secret put APP_TOKEN          # a long random password: your app sign-in key
+npx wrangler secret put INGEST_TOKEN       # another long random string
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put GOOGLE_REFRESH_TOKEN
+npx wrangler secret put FROM_EMAIL         # the Gmail address you signed in with
+npm run deploy                              # prints https://ceo-outreach.<you>.workers.dev
+```
+Optional, for the "Find leads now" button: create a fine-grained GitHub token with **Actions: read and write**
+on the repo, then `wrangler secret put GH_TOKEN` and `wrangler secret put GH_REPO` (value `yourname/cold-start`).
+
+### 4. Daily lead search on GitHub Actions
+Push this folder to the private repo, then add repo secrets (Settings → Secrets and variables → Actions):
+`WORKER_URL`, `INGEST_TOKEN`, `APOLLO_API_KEY`, `HUNTER_API_KEY`. Run the **Find leads** workflow once by hand.
+
+### 5. Phone
+Open the workers.dev URL in Chrome → sign in with `APP_TOKEN` → **Setup**:
+fill your profile, and add your current employer's domain under *Never email* → menu → **Add to Home screen**.
+Then: *Email me a test* → review leads → **Resume sending**.
+
+## Safety rails built in
+- Starts **paused**, and won't send until your name, stack and resume link are filled in.
+- Daily cap (default 30), sent only inside a time window, spread out every 15 minutes, weekdays only.
+- One email per company, at most one follow-up, and that stops as soon as they reply.
+- Bounces and "no / unsubscribe" replies are blocked automatically. Excluded domains are never emailed.
+- Every email ends with an easy opt-out line.
+
+## Useful commands
+| | |
+|---|---|
+| `npm run fetch:dry` | Fetch and score leads locally, write `fetcher/.out/leads.json`, send nothing |
+| `npm run fetch` | Fetch and push to the Worker (needs `.env` with WORKER_URL and INGEST_TOKEN) |
+| `npm run dev` | Local Worker + app at http://127.0.0.1:8787 (put APP_TOKEN/INGEST_TOKEN in `.dev.vars`) |
+| `npx wrangler tail` | Live logs from the deployed Worker |

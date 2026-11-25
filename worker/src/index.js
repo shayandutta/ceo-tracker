@@ -1,0 +1,547 @@
+import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile, DEFAULTS } from './settings.js';
+import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets } from './gmail.js';
+import { startOfDayUtc, windowState } from './time.js';
+
+const SEND_CRON = '*/15 * * * *';
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+const nowIso = () => new Date().toISOString();
+const parse = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
+const domainOf = (email) => String(email || '').split('@')[1]?.toLowerCase() || '';
+
+function safeEq(a, b) {
+  if (!a || !b) return false;
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  if (x.length !== y.length) return false;
+  let r = 0;
+  for (let i = 0; i < x.length; i++) r |= x[i] ^ y[i];
+  return r === 0;
+}
+const bearer = (req) => (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    try {
+      return await route(req, env, url);
+    } catch (e) {
+      return json({ error: e.message || String(e) }, 500);
+    }
+  },
+  async scheduled(event, env, ctx) {
+    if (event.cron === SEND_CRON) ctx.waitUntil(sendTick(env, {}).catch((e) => logRun(env, 'send', { error: e.message })));
+    else ctx.waitUntil(repliesTick(env).catch((e) => logRun(env, 'replies', { error: e.message })));
+  },
+};
+
+// ---------------------------------------------------------------- routing
+
+async function route(req, env, url) {
+  const p = url.pathname;
+  const m = req.method;
+  const body = async () => (m === 'GET' ? {} : req.json().catch(() => ({})));
+
+  if (p === '/api/health') return json({ ok: true });
+
+  if (p.startsWith('/api/ingest')) {
+    if (!env.INGEST_TOKEN || !safeEq(bearer(req), env.INGEST_TOKEN)) return json({ error: 'Wrong ingest token' }, 401);
+    if (p === '/api/ingest/config' && m === 'GET') return json(await ingestConfig(env));
+    if (p === '/api/ingest/known' && m === 'GET') return json(await knownKeys(env));
+    if (p === '/api/ingest' && m === 'POST') return json(await ingest(env, await body()));
+    if (p === '/api/ingest/run' && m === 'POST') { await logRun(env, 'fetch', await body()); return json({ ok: true }); }
+    return json({ error: 'Not found' }, 404);
+  }
+
+  if (!env.APP_TOKEN) return json({ error: 'The server has no access key yet. Run: npx wrangler secret put APP_TOKEN' }, 503);
+  if (!safeEq(bearer(req), env.APP_TOKEN)) return json({ error: 'That access key is wrong.' }, 401);
+
+  if (p === '/api/summary' && m === 'GET') return json(await summary(env));
+  if (p === '/api/queue' && m === 'GET') return json(await queue(env, url));
+  if (p === '/api/leads' && m === 'GET') return json(await leads(env, url));
+  if (p === '/api/replies' && m === 'GET') return json(await replies(env));
+  if (p === '/api/settings' && m === 'GET') return json({ settings: await loadSettings(env.DB), defaults: DEFAULTS });
+  if (p === '/api/settings' && m === 'PUT') return json({ settings: await saveSettings(env.DB, await body()) });
+  if (p === '/api/suppression' && m === 'GET') return json(await env.DB.prepare('SELECT * FROM suppression ORDER BY created_at DESC LIMIT 500').all().then((r) => r.results));
+  if (p === '/api/suppression' && m === 'POST') { const b = await body(); await suppress(env, b.value, b.reason || 'added by you'); return json({ ok: true }); }
+  if (p === '/api/suppression' && m === 'DELETE') { await env.DB.prepare('DELETE FROM suppression WHERE value = ?1').bind(String(url.searchParams.get('value') || '').toLowerCase()).run(); return json({ ok: true }); }
+  if (p === '/api/outreach/approve-all' && m === 'POST') return json(await approveAll(env, await body()));
+  const om = p.match(/^\/api\/outreach\/(\d+)$/);
+  if (om && m === 'POST') return json(await outreachAction(env, Number(om[1]), await body()));
+  if (p === '/api/run/send' && m === 'POST') return json(await sendTick(env, { manual: true }));
+  if (p === '/api/run/replies' && m === 'POST') return json(await repliesTick(env));
+  if (p === '/api/run/fetch' && m === 'POST') return json(await triggerFetch(env));
+  if (p === '/api/test-email' && m === 'POST') return json(await testEmail(env));
+  return json({ error: 'Not found' }, 404);
+}
+
+// ---------------------------------------------------------------- shared SQL
+
+const ROW_SELECT = `
+SELECT o.id AS outreach_id, o.status, o.subject AS o_subject, o.body AS o_body, o.sent_at, o.followup_at,
+       o.replied_at, o.reply_snippet, o.gmail_thread_id, o.gmail_message_id, o.error, o.updated_at AS o_updated,
+       c.id AS company_id, c.key, c.name, c.domain, c.website, c.one_liner, c.team_size, c.stage, c.batch,
+       c.location, c.tags, c.sources, c.source_urls, c.jobs, c.salary_min, c.salary_max, c.score, c.score_reasons,
+       c.created_at AS c_created,
+       p.id AS contact_id, p.name AS contact_name, p.first_name, p.title AS contact_title, p.email,
+       p.email_source, p.email_confidence, p.linkedin
+FROM companies c
+LEFT JOIN outreach o ON o.company_id = c.id
+LEFT JOIN contacts p ON p.id = o.contact_id`;
+
+function shape(r, settings, withPreview) {
+  const company = {
+    id: r.company_id, key: r.key, name: r.name, domain: r.domain, website: r.website, one_liner: r.one_liner,
+    team_size: r.team_size, stage: r.stage, batch: r.batch, location: r.location,
+    tags: parse(r.tags, []), sources: parse(r.sources, []), source_urls: parse(r.source_urls, []),
+    jobs: parse(r.jobs, []), salary_min: r.salary_min, salary_max: r.salary_max,
+    score: r.score, score_reasons: parse(r.score_reasons, []), created_at: r.c_created,
+  };
+  const contact = r.contact_id
+    ? { id: r.contact_id, name: r.contact_name, first_name: r.first_name, title: r.contact_title, email: r.email,
+        email_source: r.email_source, email_confidence: r.email_confidence, linkedin: r.linkedin }
+    : null;
+  const outreach = r.outreach_id
+    ? { id: r.outreach_id, status: r.status, sent_at: r.sent_at, followup_at: r.followup_at, replied_at: r.replied_at,
+        reply_snippet: r.reply_snippet, thread_id: r.gmail_thread_id, error: r.error, updated_at: r.o_updated,
+        custom: Boolean(r.o_subject || r.o_body) }
+    : null;
+  let preview = null;
+  if (withPreview && contact) {
+    const sent = ['sent', 'followed_up', 'replied', 'bounced'].includes(r.status);
+    preview = sent && r.o_body
+      ? { subject: r.o_subject, body: r.o_body }
+      : renderEmail(settings, { ...r, jobs: r.jobs }, contact, { subject: r.o_subject, body: r.o_body });
+  }
+  return { company, contact, outreach, preview };
+}
+
+async function logRun(env, kind, stats) {
+  await env.DB.prepare('INSERT INTO runs (kind, started_at, stats) VALUES (?1, ?2, ?3)')
+    .bind(kind, nowIso(), JSON.stringify(stats || {})).run();
+}
+
+async function suppress(env, value, reason) {
+  const v = String(value || '').trim().toLowerCase();
+  if (!v) return;
+  await env.DB.prepare('INSERT OR IGNORE INTO suppression (value, reason, created_at) VALUES (?1, ?2, ?3)').bind(v, reason, nowIso()).run();
+}
+
+async function blockList(env, settings) {
+  const rows = (await env.DB.prepare('SELECT value FROM suppression').all()).results;
+  const set = new Set(rows.map((r) => r.value));
+  for (const d of settings.exclude_domains) set.add(d.toLowerCase().replace(/^@/, ''));
+  const names = settings.exclude_companies.map((n) => n.toLowerCase());
+  return {
+    blocked(email, companyName) {
+      const e = String(email || '').toLowerCase();
+      if (set.has(e) || set.has(domainOf(e))) return true;
+      const cn = String(companyName || '').toLowerCase();
+      return names.some((n) => n && cn.includes(n));
+    },
+  };
+}
+
+// ---------------------------------------------------------------- ingest (lead fetcher -> D1)
+
+async function ingestConfig(env) {
+  const s = await loadSettings(env.DB);
+  const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
+  const runs = (await env.DB.prepare("SELECT stats FROM runs WHERE kind = 'fetch' AND started_at >= ?1").bind(monthStart).all()).results;
+  let apollo = 0, hunter = 0;
+  for (const r of runs) { const st = parse(r.stats, {}); apollo += st.apollo_credits || 0; hunter += st.hunter_credits || 0; }
+  return {
+    max_team_size: s.max_team_size, target_locations: s.target_locations, needs_visa: s.needs_visa,
+    remote_only: s.remote_only, my_country: s.my_country, min_salary_usd: s.min_salary_usd, require_money_signal: s.require_money_signal,
+    keywords_extra: s.keywords_extra, exclude_domains: s.exclude_domains, exclude_companies: s.exclude_companies,
+    apollo_credits_left: Math.max(0, s.apollo_monthly_credits - apollo),
+    hunter_credits_left: Math.max(0, s.hunter_monthly_credits - hunter),
+  };
+}
+
+async function knownKeys(env) {
+  const rows = (await env.DB.prepare('SELECT c.key FROM companies c WHERE EXISTS (SELECT 1 FROM contacts p WHERE p.company_id = c.id)').all()).results;
+  return { keys: rows.map((r) => r.key) };
+}
+
+const UPSERT_COMPANY = `
+INSERT INTO companies (key, name, domain, website, one_liner, team_size, stage, batch, location, tags, sources,
+                       source_urls, jobs, salary_min, salary_max, score, score_reasons, created_at, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
+ON CONFLICT(key) DO UPDATE SET
+  name = excluded.name,
+  domain = COALESCE(excluded.domain, companies.domain),
+  website = COALESCE(excluded.website, companies.website),
+  one_liner = COALESCE(excluded.one_liner, companies.one_liner),
+  team_size = COALESCE(excluded.team_size, companies.team_size),
+  stage = COALESCE(excluded.stage, companies.stage),
+  batch = COALESCE(excluded.batch, companies.batch),
+  location = COALESCE(excluded.location, companies.location),
+  tags = excluded.tags,
+  sources = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(companies.sources) UNION SELECT value FROM json_each(excluded.sources))),
+  source_urls = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(companies.source_urls) UNION SELECT value FROM json_each(excluded.source_urls))),
+  jobs = CASE WHEN json_array_length(excluded.jobs) > 0 THEN excluded.jobs ELSE companies.jobs END,
+  salary_min = COALESCE(excluded.salary_min, companies.salary_min),
+  salary_max = COALESCE(excluded.salary_max, companies.salary_max),
+  score = excluded.score,
+  score_reasons = excluded.score_reasons,
+  updated_at = excluded.updated_at
+RETURNING id, key`;
+
+const UPSERT_CONTACT = `
+INSERT INTO contacts (company_id, name, first_name, title, email, email_source, email_confidence, linkedin, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+ON CONFLICT(email) DO UPDATE SET
+  name = COALESCE(contacts.name, excluded.name),
+  first_name = COALESCE(contacts.first_name, excluded.first_name),
+  title = COALESCE(excluded.title, contacts.title),
+  linkedin = COALESCE(excluded.linkedin, contacts.linkedin),
+  email_source = CASE WHEN excluded.email_confidence > contacts.email_confidence THEN excluded.email_source ELSE contacts.email_source END,
+  email_confidence = MAX(contacts.email_confidence, excluded.email_confidence)`;
+
+function titleRank(title) {
+  const t = String(title || '').toLowerCase();
+  if (/\bceo\b|chief executive/.test(t)) return 30;
+  if (/founder/.test(t)) return 25;
+  if (/\bcto\b|chief technology|head of eng|vp eng/.test(t)) return 15;
+  if (/hiring|recruit|talent|people/.test(t)) return 8;
+  return 0;
+}
+
+async function ingest(env, payload) {
+  const list = (payload.companies || []).slice(0, 50).filter((c) => c && c.key && c.name);
+  if (!list.length) return { companies: 0, contacts: 0, queued: 0 };
+  const now = nowIso();
+  const db = env.DB;
+  const S = (v) => (v === undefined || v === null || v === '' ? null : v);
+  const J = (v) => JSON.stringify(Array.isArray(v) ? v : []);
+
+  const upserts = await db.batch(list.map((c) => db.prepare(UPSERT_COMPANY).bind(
+    String(c.key).toLowerCase(), c.name, S(c.domain), S(c.website), S(c.one_liner), S(c.team_size), S(c.stage),
+    S(c.batch), S(c.location), J(c.tags), J(c.sources), J(c.source_urls), J(c.jobs), S(c.salary_min), S(c.salary_max),
+    Number(c.score) || 0, J(c.score_reasons), now,
+  )));
+  const idByKey = new Map();
+  upserts.forEach((r) => { const row = r.results?.[0]; if (row) idByKey.set(row.key, row.id); });
+
+  const contactStmts = [];
+  for (const c of list) {
+    const companyId = idByKey.get(String(c.key).toLowerCase());
+    if (!companyId) continue;
+    for (const p of (c.contacts || []).slice(0, 4)) {
+      const email = String(p.email || '').trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(email)) continue;
+      contactStmts.push(db.prepare(UPSERT_CONTACT).bind(companyId, S(p.name), S(p.first_name), S(p.title), email,
+        S(p.email_source), Math.max(0, Math.min(100, Number(p.email_confidence) || 0)), S(p.linkedin), now));
+    }
+  }
+  if (contactStmts.length) await db.batch(contactStmts);
+
+  // Create one queued outreach per company that doesn't have one yet.
+  const ids = [...idByKey.values()];
+  const ph = ids.map((_, i) => `?${i + 1}`).join(',');
+  const existing = new Set((await db.prepare(`SELECT company_id FROM outreach WHERE company_id IN (${ph})`).bind(...ids).all()).results.map((r) => r.company_id));
+  const fresh = ids.filter((id) => !existing.has(id));
+  let queued = 0;
+  if (fresh.length) {
+    const settings = await loadSettings(db);
+    const block = await blockList(env, settings);
+    const fph = fresh.map((_, i) => `?${i + 1}`).join(',');
+    const contacts = (await db.prepare(`SELECT p.*, c.name AS company_name FROM contacts p JOIN companies c ON c.id = p.company_id WHERE p.company_id IN (${fph})`).bind(...fresh).all()).results;
+    const best = new Map();
+    for (const p of contacts) {
+      if (block.blocked(p.email, p.company_name)) continue;
+      const rank = p.email_confidence + titleRank(p.title);
+      const cur = best.get(p.company_id);
+      if (!cur || rank > cur.rank) best.set(p.company_id, { id: p.id, rank });
+    }
+    const stmts = [...best.entries()].map(([companyId, p]) =>
+      db.prepare("INSERT OR IGNORE INTO outreach (company_id, contact_id, status, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?3)").bind(companyId, p.id, now));
+    if (stmts.length) await db.batch(stmts);
+    queued = stmts.length;
+  }
+  return { companies: idByKey.size, contacts: contactStmts.length, queued };
+}
+
+// ---------------------------------------------------------------- app reads
+
+async function summary(env) {
+  const db = env.DB;
+  const s = await loadSettings(db);
+  const dayStart = startOfDayUtc(new Date(), s.timezone).toISOString();
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString();
+  const [counts, today, week, fetchRun, recent, leadCount] = await Promise.all([
+    db.prepare('SELECT status, COUNT(*) AS n FROM outreach GROUP BY status').all(),
+    db.prepare('SELECT (SELECT COUNT(*) FROM outreach WHERE sent_at >= ?1) + (SELECT COUNT(*) FROM outreach WHERE followup_at >= ?1) AS n').bind(dayStart).first(),
+    db.prepare('SELECT COUNT(*) AS n FROM outreach WHERE replied_at >= ?1').bind(weekAgo).first(),
+    db.prepare("SELECT started_at, stats FROM runs WHERE kind = 'fetch' ORDER BY id DESC LIMIT 1").first(),
+    db.prepare(`${ROW_SELECT} WHERE o.status IN ('sent','followed_up','replied','bounced','failed') ORDER BY o.updated_at DESC LIMIT 8`).all(),
+    db.prepare('SELECT COUNT(*) AS n FROM companies').first(),
+  ]);
+  const by = Object.fromEntries(counts.results.map((r) => [r.status, r.n]));
+  const contacted = (by.sent || 0) + (by.followed_up || 0) + (by.replied || 0) + (by.bounced || 0);
+  const win = windowState(s);
+  let state = 'sending';
+  const missing = missingProfile(s);
+  if (!gmailConfigured(env)) state = 'no_gmail';
+  else if (missing.length) state = 'no_profile';
+  else if (s.paused) state = 'paused';
+  else if (!win.inWindow) state = 'outside_window';
+  else if ((today?.n || 0) >= s.daily_cap) state = 'cap_reached';
+  return {
+    state,
+    missing_profile: missing,
+    paused: s.paused,
+    auto_send: s.auto_send,
+    sent_today: today?.n || 0,
+    daily_cap: s.daily_cap,
+    window: { start: s.window_start, end: s.window_end, timezone: s.timezone, local_time: `${String(win.local.hour).padStart(2, '0')}:${String(win.local.minute).padStart(2, '0')}`, weekday: win.local.weekday },
+    counts: by,
+    contacted,
+    replies_total: by.replied || 0,
+    replies_week: week?.n || 0,
+    reply_rate: contacted ? (by.replied || 0) / contacted : 0,
+    leads_total: leadCount?.n || 0,
+    last_fetch: fetchRun ? { at: fetchRun.started_at, stats: parse(fetchRun.stats, {}) } : null,
+    recent: recent.results.map((r) => shape(r, s, false)),
+    gmail: gmailConfigured(env),
+    fetch_button: Boolean(env.GH_TOKEN && env.GH_REPO),
+    from_email: env.FROM_EMAIL || null,
+  };
+}
+
+async function queue(env, url) {
+  const s = await loadSettings(env.DB);
+  const min = Number(url.searchParams.get('min_score') ?? s.min_score) || 0;
+  const status = url.searchParams.get('status') === 'approved' ? 'approved' : 'queued';
+  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status = ?1 AND c.score >= ?2 ORDER BY c.score DESC LIMIT 40`).bind(status, min).all()).results;
+  const total = await env.DB.prepare('SELECT COUNT(*) AS n FROM outreach o JOIN companies c ON c.id = o.company_id WHERE o.status = ?1 AND c.score >= ?2').bind(status, min).first();
+  return { items: rows.map((r) => shape(r, s, true)), total: total?.n || 0, min_score: min };
+}
+
+async function leads(env, url) {
+  const s = await loadSettings(env.DB);
+  const q = (url.searchParams.get('q') || '').trim();
+  const status = url.searchParams.get('status') || '';
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+  const where = [];
+  const binds = [];
+  if (q) { binds.push(`%${q}%`); where.push(`(c.name LIKE ?${binds.length} OR c.one_liner LIKE ?${binds.length} OR c.domain LIKE ?${binds.length})`); }
+  if (status === 'no_contact') where.push('o.id IS NULL');
+  else if (status) { binds.push(status); where.push(`o.status = ?${binds.length}`); }
+  const sql = `${ROW_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY c.score DESC LIMIT 50 OFFSET ${offset}`;
+  const rows = (await env.DB.prepare(sql).bind(...binds).all()).results;
+  return { items: rows.map((r) => shape(r, s, true)), offset };
+}
+
+async function replies(env) {
+  const s = await loadSettings(env.DB);
+  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status IN ('replied','bounced') ORDER BY COALESCE(o.replied_at, o.updated_at) DESC LIMIT 100`).all()).results;
+  return { items: rows.map((r) => shape(r, s, false)) };
+}
+
+// ---------------------------------------------------------------- app writes
+
+async function outreachAction(env, id, b) {
+  const db = env.DB;
+  const now = nowIso();
+  const row = await db.prepare('SELECT o.*, p.email FROM outreach o JOIN contacts p ON p.id = o.contact_id WHERE o.id = ?1').bind(id).first();
+  if (!row) return { error: 'That lead no longer exists.' };
+  const editable = ['queued', 'approved', 'skipped', 'failed'].includes(row.status);
+  switch (b.action) {
+    case 'approve':
+      if (!editable) return { error: 'This email was already sent.' };
+      await db.prepare("UPDATE outreach SET status = 'approved', error = NULL, updated_at = ?2 WHERE id = ?1").bind(id, now).run();
+      break;
+    case 'skip':
+      if (!editable) return { error: 'This email was already sent.' };
+      await db.prepare("UPDATE outreach SET status = 'skipped', updated_at = ?2 WHERE id = ?1").bind(id, now).run();
+      break;
+    case 'requeue':
+      if (!editable && row.status !== 'suppressed') return { error: 'This email was already sent.' };
+      await db.prepare("UPDATE outreach SET status = 'queued', error = NULL, updated_at = ?2 WHERE id = ?1").bind(id, now).run();
+      break;
+    case 'save':
+      if (!editable) return { error: 'This email was already sent.' };
+      await db.prepare('UPDATE outreach SET subject = ?2, body = ?3, updated_at = ?4 WHERE id = ?1')
+        .bind(id, b.subject ? String(b.subject) : null, b.body ? String(b.body) : null, now).run();
+      break;
+    case 'reset_text':
+      await db.prepare('UPDATE outreach SET subject = NULL, body = NULL, updated_at = ?2 WHERE id = ?1').bind(id, now).run();
+      break;
+    case 'block':
+      await suppress(env, row.email, 'blocked by you');
+      if (editable) await db.prepare("UPDATE outreach SET status = 'suppressed', updated_at = ?2 WHERE id = ?1").bind(id, now).run();
+      break;
+    case 'mark_replied':
+      await db.prepare("UPDATE outreach SET status = 'replied', replied_at = ?2, updated_at = ?2 WHERE id = ?1").bind(id, now).run();
+      break;
+    default:
+      return { error: 'Unknown action' };
+  }
+  return { ok: true };
+}
+
+async function approveAll(env, b) {
+  const min = Number(b.min_score) || 0;
+  const r = await env.DB.prepare("UPDATE outreach SET status = 'approved', updated_at = ?2 WHERE status = 'queued' AND company_id IN (SELECT id FROM companies WHERE score >= ?1)")
+    .bind(min, nowIso()).run();
+  return { approved: r.meta?.changes || 0 };
+}
+
+async function triggerFetch(env) {
+  if (!env.GH_TOKEN || !env.GH_REPO) return { error: 'Add the GH_TOKEN and GH_REPO secrets to start lead fetching from the app.' };
+  const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/fetch.yml/dispatches`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'ceo-outreach' },
+    body: JSON.stringify({ ref: 'main' }),
+  });
+  if (res.status !== 204) return { error: `GitHub refused the request (${res.status}). Check GH_TOKEN and GH_REPO.` };
+  return { ok: true };
+}
+
+async function testEmail(env) {
+  if (!gmailConfigured(env)) return { error: 'Gmail is not connected yet.' };
+  const s = await loadSettings(env.DB);
+  const r = await env.DB.prepare(`${ROW_SELECT} WHERE o.status IN ('queued','approved') ORDER BY c.score DESC LIMIT 1`).first();
+  const company = r || { name: 'Acme AI', one_liner: 'AI agents that file insurance claims', jobs: '[]' };
+  const contact = r ? { first_name: r.first_name } : { first_name: 'Alex' };
+  const mail = renderEmail(s, company, contact, r ? { subject: r.o_subject, body: r.o_body } : {});
+  const token = await getAccessToken(env);
+  await sendMail(env, token, { to: env.FROM_EMAIL, subject: `[Test] ${mail.subject}`, body: mail.body });
+  return { ok: true, to: env.FROM_EMAIL, company: company.name };
+}
+
+// ---------------------------------------------------------------- cron: send
+
+async function sendTick(env, { manual }) {
+  const db = env.DB;
+  const s = await loadSettings(db);
+  const stats = { sent: 0, followups: 0, failed: 0, skipped: 0 };
+  if (!gmailConfigured(env)) return { ...stats, note: 'Gmail is not connected.' };
+  const missing = missingProfile(s);
+  if (missing.length) return { ...stats, note: `Add ${missing.join(', ')} in Setup before sending.` };
+  if (s.paused && !manual) return { ...stats, note: 'Paused' };
+  const win = windowState(s);
+  if (!manual && !win.inWindow) return { ...stats, note: 'Outside sending window' };
+
+  const dayStart = startOfDayUtc(new Date(), s.timezone).toISOString();
+  const today = await db.prepare('SELECT (SELECT COUNT(*) FROM outreach WHERE sent_at >= ?1) + (SELECT COUNT(*) FROM outreach WHERE followup_at >= ?1) AS n').bind(dayStart).first();
+  const remaining = s.daily_cap - (today?.n || 0);
+  if (remaining <= 0) return { ...stats, note: 'Daily limit reached' };
+
+  // Spread the day's emails evenly over the remaining 15-minute slots.
+  const slots = Math.max(1, Math.floor(win.minutesLeft / 15));
+  let budget = manual ? 1 : Math.min(3, remaining, Math.ceil(remaining / slots));
+
+  const block = await blockList(env, s);
+  const token = await getAccessToken(env);
+  const now = () => nowIso();
+
+  // 1) Follow-ups that are due (one per lead, ever).
+  if (s.followup_enabled && budget > 0) {
+    const due = new Date(Date.now() - s.followup_days * 864e5).toISOString();
+    const rows = (await db.prepare(`${ROW_SELECT} WHERE o.status = 'sent' AND o.followup_at IS NULL AND o.sent_at <= ?1 AND o.gmail_thread_id IS NOT NULL ORDER BY o.sent_at LIMIT ?2`).bind(due, budget).all()).results;
+    for (const r of rows) {
+      if (budget <= 0) break;
+      const thread = await inspectThread(env, token, r.gmail_thread_id);
+      if (thread.state === 'replied' || thread.state === 'bounced') {
+        await applyThreadState(env, r, thread);
+        continue;
+      }
+      if (block.blocked(r.email, r.name)) { stats.skipped++; continue; }
+      const body = renderFollowup(s, r, { first_name: r.first_name });
+      const subject = /^re:/i.test(r.o_subject || '') ? r.o_subject : `Re: ${r.o_subject || renderEmail(s, r, r).subject}`;
+      try {
+        await sendMail(env, token, { to: r.email, subject, body, threadId: r.gmail_thread_id, inReplyTo: r.gmail_message_id });
+        await db.prepare("UPDATE outreach SET status = 'followed_up', followup_at = ?2, updated_at = ?2 WHERE id = ?1").bind(r.outreach_id, now()).run();
+        stats.followups++;
+        budget--;
+      } catch (e) {
+        await db.prepare('UPDATE outreach SET error = ?2, updated_at = ?3 WHERE id = ?1').bind(r.outreach_id, e.message, now()).run();
+        stats.failed++;
+      }
+    }
+  }
+
+  // 2) New emails: ones you approved first, then (if auto-send is on) the best queued leads.
+  if (budget > 0) {
+    const rows = (await db.prepare(`${ROW_SELECT}
+      WHERE (o.status = 'approved' OR (?1 = 1 AND o.status = 'queued' AND c.score >= ?2)) AND p.email_confidence >= ?3
+      ORDER BY (o.status = 'approved') DESC, c.score DESC LIMIT ?4`)
+      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 5).all()).results;
+    for (const r of rows) {
+      if (budget <= 0) break;
+      if (block.blocked(r.email, r.name)) {
+        await db.prepare("UPDATE outreach SET status = 'suppressed', updated_at = ?2 WHERE id = ?1").bind(r.outreach_id, now()).run();
+        stats.skipped++;
+        continue;
+      }
+      const mail = renderEmail(s, r, { first_name: r.first_name }, { subject: r.o_subject, body: r.o_body });
+      try {
+        const sent = await sendMail(env, token, { to: r.email, subject: mail.subject, body: mail.body });
+        await db.prepare("UPDATE outreach SET status = 'sent', sent_at = ?2, gmail_thread_id = ?3, gmail_message_id = ?4, subject = ?5, body = ?6, error = NULL, updated_at = ?2 WHERE id = ?1")
+          .bind(r.outreach_id, now(), sent.threadId, sent.messageIdHeader, mail.subject, mail.body).run();
+        stats.sent++;
+        budget--;
+      } catch (e) {
+        await db.prepare("UPDATE outreach SET status = 'failed', error = ?2, updated_at = ?3 WHERE id = ?1").bind(r.outreach_id, e.message, now()).run();
+        stats.failed++;
+        if (/sign-in failed|401|403/.test(e.message)) break;
+      }
+    }
+  }
+
+  if (stats.sent || stats.followups || stats.failed) await logRun(env, 'send', stats);
+  return stats;
+}
+
+// ---------------------------------------------------------------- cron: replies & bounces
+
+async function applyThreadState(env, r, t) {
+  const now = nowIso();
+  if (t.state === 'replied') {
+    await env.DB.prepare("UPDATE outreach SET status = 'replied', replied_at = ?2, reply_snippet = ?3, checked_at = ?2, updated_at = ?2 WHERE id = ?1")
+      .bind(r.outreach_id, t.at || now, (t.snippet || '').slice(0, 400)).run();
+    if (t.optOut) await suppress(env, r.email, 'asked not to be contacted');
+  } else if (t.state === 'bounced') {
+    await env.DB.prepare("UPDATE outreach SET status = 'bounced', reply_snippet = ?2, checked_at = ?3, updated_at = ?3 WHERE id = ?1")
+      .bind(r.outreach_id, (t.snippet || '').slice(0, 400), now).run();
+    await suppress(env, r.email, 'bounced');
+  } else {
+    await env.DB.prepare('UPDATE outreach SET checked_at = ?2 WHERE id = ?1').bind(r.outreach_id, now).run();
+  }
+}
+
+async function repliesTick(env) {
+  if (!gmailConfigured(env)) return { checked: 0, note: 'Gmail is not connected.' };
+  const db = env.DB;
+  const token = await getAccessToken(env);
+  const stats = { checked: 0, replied: 0, bounced: 0 };
+  // Free Workers allow 50 outbound requests per run, so check the 35 least recently checked threads.
+  const rows = (await db.prepare(`${ROW_SELECT} WHERE o.status IN ('sent','followed_up') AND o.gmail_thread_id IS NOT NULL ORDER BY o.checked_at IS NOT NULL, o.checked_at LIMIT 35`).all()).results;
+  for (const r of rows) {
+    const t = await inspectThread(env, token, r.gmail_thread_id);
+    await applyThreadState(env, r, t);
+    stats.checked++;
+    if (t.state === 'replied') stats.replied++;
+    if (t.state === 'bounced') stats.bounced++;
+  }
+  // Bounces that arrived as separate messages.
+  try {
+    const snippets = await recentBounceSnippets(token, 8);
+    for (const sn of snippets) {
+      for (const email of sn.toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || []) {
+        const r = await db.prepare(`${ROW_SELECT} WHERE p.email = ?1 AND o.status IN ('sent','followed_up')`).bind(email).first();
+        if (r) { await applyThreadState(env, r, { state: 'bounced', snippet: sn }); stats.bounced++; }
+      }
+    }
+  } catch { /* not critical */ }
+  if (stats.replied || stats.bounced) await logRun(env, 'replies', stats);
+  return stats;
+}

@@ -1,0 +1,28 @@
+name = "ceo-outreach"
+main = "worker/src/index.js"
+compatibility_date = "2025-06-01"
+
+# The PWA (public/) is served by the same Worker, so the app and the API share one URL.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ceo-outreach"
+database_id = "REPLACE_WITH_YOUR_D1_ID" # printed by: npx wrangler d1 create ceo-outreach
+
+# Free plan cron triggers (UTC):
+#   every 15 min -> send queue (only acts inside your sending window)
+#   minute 7 and 37 -> check Gmail for replies / bounces
+[triggers]
+crons = ["*/15 * * * *", "7,37 * * * *"]
+
+# Secrets (set with `npx wrangler secret put NAME`, never commit them):
+#   APP_TOKEN             access key you type into the app once
+#   INGEST_TOKEN          used by the lead fetcher (GitHub Actions) to push leads
+#   GOOGLE_CLIENT_ID      Gmail OAuth client
+#   GOOGLE_CLIENT_SECRET
+#   GOOGLE_REFRESH_TOKEN  from `npm run gmail:auth`
+#   FROM_EMAIL            the Gmail address you send from
+#   GH_TOKEN, GH_REPO     optional: lets the app's "Find leads now" button start the GitHub workflow
