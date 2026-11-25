@@ -10,6 +10,15 @@ export const DEFAULTS = {
   weekdays_only: true,
   min_score: 45,
   min_email_confidence: 50,
+  // Push notifications (iPhone: the installed app, iOS 16.4+). No quiet hours.
+  notify_replies: true,
+  notify_dm: true, // 8 AM Tue-Thu in a pick's time zone, when LinkedIn notes are ready
+  notify_daily: true, // after each lead search
+  notify_problems: true, // Gmail sign-in, failed sends, bounces, no lead search for 30h
+  notify_nudge: true, // strong picks waiting too long, once a day at 10 AM my time
+  nudge_days: 2,
+  nudge_min_score: 70,
+  my_timezone: 'Asia/Kolkata',
   send_only_drafted: true, // only send emails that got a tailored draft (Claude Code via the MCP server)
   followup_enabled: true,
   followup_days: 5,

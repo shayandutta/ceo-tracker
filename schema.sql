@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS outreach (
   status           TEXT NOT NULL,            -- queued | approved | skipped | sent | followed_up | replied | bounced | failed | suppressed
   subject          TEXT,                     -- custom override, else template
   body             TEXT,                     -- custom override, else template
+  reply_seen_at    TEXT,                     -- when you opened the reply in the app (unread badge)
   drafted_at       TEXT,                     -- set when a tailored draft was saved (Claude Code via MCP)
   draft_angle      TEXT,                     -- one line: why this company, which of your projects fits
   gmail_thread_id  TEXT,
@@ -92,6 +93,23 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_email ON sessions(email);
+
+-- Devices that get push notifications (one row per browser / installed app).
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint     TEXT PRIMARY KEY,
+  p256dh       TEXT NOT NULL,
+  auth         TEXT NOT NULL,
+  user_agent   TEXT,
+  created_at   TEXT NOT NULL,
+  last_sent_at TEXT,
+  failures     INTEGER NOT NULL DEFAULT 0
+);
+
+-- One row per notification already sent, so cron runs never repeat one.
+CREATE TABLE IF NOT EXISTS notify_log (
+  key     TEXT PRIMARY KEY,
+  sent_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

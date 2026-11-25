@@ -7,6 +7,11 @@ compatibility_date = "2025-06-01"
 directory = "./public"
 binding = "ASSETS"
 
+# Web Push (public half; the private key is the VAPID_PRIVATE_JWK secret).
+[vars]
+VAPID_PUBLIC_KEY = "BAZ-xOQgpmU8_ZxJURnfge8lrlEwm48DWu9Wvv9rtd17GIg-2IrGAi4P9rMDhEZU6FCHssUtpAkt4r1V5F-27HA"
+VAPID_SUBJECT = "https://ceo-outreach.ceo-outreach.workers.dev"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "ceo-outreach"

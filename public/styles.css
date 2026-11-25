@@ -553,3 +553,5 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--g
   .composer { background: linear-gradient(transparent, var(--card) 18px); }
   .bubble { max-width: 94%; }
 }
+.push-box { display: grid; gap: 12px; padding: 16px; border-radius: 16px; background: var(--green-soft); }
+.push-state { margin: 0; font-size: 14.5px; }

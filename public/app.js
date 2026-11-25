@@ -1,3 +1,4 @@
+import { tzForPlace } from './tz.js';
 // Cold Start PWA. No framework: a tiny element builder, hash routing, and fetch calls to /api.
 
 const TOKEN_KEY = 'coldstart.token';
@@ -192,38 +193,6 @@ function leadCard(item, { onDone, inSheet } = {}) {
 }
 // ---------- When to DM: the founder's local time, from the company's head office ----------
 // Best: Tue–Thu 8–10 AM their time (start of their day, before meetings). OK: Mon–Fri 8 AM–6 PM.
-const US_TZ = {
-  'America/Los_Angeles': 'CA WA OR NV', 'America/Denver': 'CO UT NM ID MT WY', 'America/Phoenix': 'AZ',
-  'America/Chicago': 'TX IL MN MO TN WI LA OK KS NE AL IA AR MS ND SD',
-  'America/New_York': 'NY MA FL GA NC VA PA DC NJ MD OH MI CT RI NH VT ME SC DE KY IN WV',
-};
-const PLACE_TZ = [
-  [/\b(india|bengaluru|bangalore|mumbai|delhi|gurgaon|gurugram|noida|pune|hyderabad|chennai|kolkata)\b/i, 'Asia/Kolkata'],
-  [/\b(united kingdom|england|scotland|london|uk)\b/i, 'Europe/London'], [/\b(ireland|dublin)\b/i, 'Europe/Dublin'],
-  [/\b(portugal|lisbon)\b/i, 'Europe/Lisbon'], [/\b(finland|estonia|tallinn|helsinki|greece|romania|ukraine|bulgaria|lithuania|latvia)\b/i, 'Europe/Helsinki'],
-  [/\b(france|paris|germany|berlin|munich|spain|madrid|barcelona|netherlands|amsterdam|sweden|stockholm|switzerland|zurich|italy|milan|poland|warsaw|denmark|copenhagen|norway|oslo|austria|vienna|belgium|czech|prague|hungary|croatia|serbia)\b/i, 'Europe/Paris'],
-  [/\b(israel|tel aviv)\b/i, 'Asia/Jerusalem'], [/\b(turkey|istanbul)\b/i, 'Europe/Istanbul'], [/\b(uae|dubai|abu dhabi)\b/i, 'Asia/Dubai'], [/\b(saudi|riyadh)\b/i, 'Asia/Riyadh'], [/\b(jordan|amman)\b/i, 'Asia/Amman'], [/\bcayman\b/i, 'America/Cayman'],
-  [/\b(singapore)\b/i, 'Asia/Singapore'], [/\b(japan|tokyo)\b/i, 'Asia/Tokyo'], [/\b(korea|seoul)\b/i, 'Asia/Seoul'],
-  [/\b(hong kong)\b/i, 'Asia/Hong_Kong'], [/\b(china|shanghai|beijing|shenzhen)\b/i, 'Asia/Shanghai'], [/\b(indonesia|jakarta)\b/i, 'Asia/Jakarta'],
-  [/\b(philippines|manila)\b/i, 'Asia/Manila'], [/\b(vietnam)\b/i, 'Asia/Ho_Chi_Minh'], [/\b(pakistan|karachi|lahore)\b/i, 'Asia/Karachi'],
-  [/\b(bangladesh|dhaka)\b/i, 'Asia/Dhaka'], [/\b(sydney|nsw|melbourne|vic)\b.*australia|australia/i, 'Australia/Sydney'],
-  [/\b(new zealand|auckland)\b/i, 'Pacific/Auckland'], [/\b(brazil|são paulo|sao paulo|rio)\b/i, 'America/Sao_Paulo'],
-  [/\b(argentina|buenos aires)\b/i, 'America/Argentina/Buenos_Aires'], [/\b(mexico)\b/i, 'America/Mexico_City'],
-  [/\b(colombia|bogot)/i, 'America/Bogota'], [/\b(chile|santiago)\b/i, 'America/Santiago'],
-  [/\b(nigeria|lagos)\b/i, 'Africa/Lagos'], [/\b(kenya|nairobi)\b/i, 'Africa/Nairobi'], [/\b(egypt|cairo)\b/i, 'Africa/Cairo'],
-  [/\b(south africa|cape town|johannesburg)\b/i, 'Africa/Johannesburg'],
-  [/\b(BC|vancouver)\b.*canada/i, 'America/Vancouver'], [/\b(AB|calgary|edmonton)\b.*canada/i, 'America/Edmonton'], [/canada|toronto|montreal|ottawa/i, 'America/Toronto'],
-  [/\b(san francisco|sf|bay area|palo alto|mountain view|los angeles|seattle)\b/i, 'America/Los_Angeles'], [/\b(new york|nyc|boston|miami)\b/i, 'America/New_York'],
-];
-function tzForPlace(place) {
-  const p = String(place || '');
-  if (!p) return null;
-  const us = p.match(/,\s*([A-Z]{2}),\s*(USA|United States)/);
-  if (us) for (const [tz, states] of Object.entries(US_TZ)) if (states.split(' ').includes(us[1])) return tz;
-  for (const [re, tz] of PLACE_TZ) if (re.test(p)) return tz;
-  if (/\b(USA|United States)\b/.test(p)) return 'America/New_York';
-  return null;
-}
 const MY_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 function localParts(date, tz) {
   const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: 'numeric', hourCycle: 'h23' }).formatToParts(date);
@@ -693,7 +662,7 @@ async function openThread(it) {
   document.body.style.overflow = 'hidden';
   body.replaceChildren(h('div', { class: 'skeleton', style: 'height:260px' }));
   let t;
-  try { t = await api(`/api/threads/${it.outreach.id}`); }
+  try { t = await api(`/api/threads/${it.outreach.id}`); updateBadgesSoon(); }
   catch (e) {
     body.replaceChildren(h('div', { class: 'panel empty' }, h('h2', {}, "Can't open this conversation"), h('p', {}, e.message),
       it.outreach.thread_id ? h('a', { class: 'btn', href: gmailLink(it.outreach.thread_id), target: '_blank', rel: 'noopener' }, 'Open in Gmail') : null));
@@ -824,6 +793,20 @@ async function renderSetup() {
           h('button', { class: 'btn ghost', type: 'button', onclick: (e) => act(e.currentTarget, async () => { await api(`/api/suppression?value=${encodeURIComponent(x.value)}`, { method: 'DELETE' }); renderSetup(); }, 'Unblocked') }, 'Unblock')))) : null)),
 
     h('section', { class: 'panel stack' },
+      h('h2', { class: 'section-title' }, 'Notifications'),
+      pushControls(),
+      toggle('notify_replies', 'A founder replies', 'Right away, with the first line of their reply.'),
+      toggle('notify_dm', 'Best time to DM', "8 AM Tue–Thu in a pick's city, when LinkedIn notes are ready."),
+      toggle('notify_daily', 'Daily lead summary', 'After each lead search: how many new leads, emails and picks.'),
+      toggle('notify_problems', 'Problems that need you', 'Gmail sign-in, failed sends, bounces, or no lead search for 30 hours.'),
+      toggle('notify_nudge', 'Strong picks left waiting', 'Once a day at 10 AM your time.'),
+      h('div', { class: 'grid-2' },
+        num('nudge_min_score', 'Strong pick: match score from', null, { min: 0, max: 100 }),
+        num('nudge_days', 'Remind after (days)', null, { min: 1, max: 14 })),
+      text('my_timezone', 'Your time zone', 'For the 10 AM reminder, for example Asia/Kolkata'),
+      h('p', { class: 'hint small muted', style: 'margin:0' }, 'The sound is your iPhone\'s notification tone. Change or mute it in iPhone Settings → Notifications → Cold Start.')),
+
+    h('section', { class: 'panel stack' },
       h('h2', { class: 'section-title' }, 'This phone'),
       h('div', { class: 'row' },
         h('button', { class: 'btn', type: 'button', onclick: () => signOut(false) }, 'Sign out'),
@@ -856,6 +839,49 @@ async function renderSetup() {
   mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Your profile, email templates and limits'), h('h1', {}, 'Setup'))), tabs, form);
 }
 
+// ---------- push notifications ----------
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+// Turn on / test / turn off for this device. iOS only allows the permission prompt from a tap in the installed app.
+function pushControls() {
+  const box = h('div', { class: 'push-box' }, h('p', { class: 'small muted', style: 'margin:0' }, 'Checking this device…'));
+  const paint = async () => {
+    const say = (text, ...buttons) => box.replaceChildren(h('p', { class: 'push-state' }, text), buttons.length ? h('div', { class: 'row' }, buttons) : null);
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      if (isIOS && !standalone) return say('On iPhone, add Cold Start to your Home Screen first (Safari → Share → Add to Home Screen), then open it from there to turn on notifications.');
+      return say("This browser can't receive notifications.");
+    }
+    const info = await api('/api/push/key').catch(() => ({}));
+    if (!info.configured) return say('Notifications are not set up on the server yet.');
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (Notification.permission === 'denied') return say('Notifications are blocked for Cold Start. Turn them on in iPhone Settings → Notifications → Cold Start, then come back.');
+    if (sub) {
+      return say(`On for this device${info.devices > 1 ? ` (${info.devices} devices in total)` : ''}.`,
+        h('button', { class: 'btn', type: 'button', onclick: (e) => act(e.currentTarget, () => api('/api/push/test', { method: 'POST' }), (r) => (r.sent ? 'Test sent. It should arrive in a few seconds.' : 'No device accepted the test.')) }, 'Send a test'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: async (e) => {
+          await act(e.currentTarget, async () => { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); }, 'Notifications turned off on this device');
+          paint();
+        } }, 'Turn off'));
+    }
+    return say('Get a notification when a founder replies, when it is the best time to DM, and more.',
+      h('button', { class: 'btn primary', type: 'button', onclick: async (e) => {
+        const btn = e.currentTarget;
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') { toast('Notifications were not allowed.', true); paint(); return; }
+        await act(btn, async () => {
+          const s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(info.key) });
+          await api('/api/push/subscribe', { method: 'POST', body: s2.toJSON() });
+        }, 'Notifications are on');
+        paint();
+      } }, 'Turn on notifications'));
+  };
+  paint().catch((e) => box.replaceChildren(h('p', { class: 'small', style: 'color:var(--bad);margin:0' }, e.message)));
+  return box;
+}
+
 // ---------- install prompt ----------
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
@@ -869,7 +895,9 @@ function installButton() {
 function updateBadges(s) {
   const q = s.counts.queued || 0;
   document.querySelectorAll('[data-badge="review"]').forEach((b) => { b.hidden = !q; b.textContent = q > 99 ? '99+' : q; });
-  document.querySelectorAll('[data-badge="replies"]').forEach((b) => { b.hidden = !s.replies_week; b.textContent = s.replies_week; });
+  document.querySelectorAll('[data-badge="replies"]').forEach((b) => { b.hidden = !s.unread_replies; b.textContent = s.unread_replies; });
+  // Red number on the app icon: unread replies (iPhone: the installed app).
+  if (navigator.setAppBadge) (s.unread_replies ? navigator.setAppBadge(s.unread_replies) : navigator.clearAppBadge()).catch(() => {});
 }
 let badgeTimer;
 function updateBadgesSoon() { clearTimeout(badgeTimer); badgeTimer = setTimeout(() => api('/api/summary').then(updateBadges).catch(() => {}), 1200); }
@@ -910,7 +938,10 @@ async function route() {
     try { state.me = await api('/api/me'); state.authed = true; } catch { return; }
   }
   setSignedIn(true);
-  const tab = (location.hash.slice(1) || 'today');
+  // Deep links from notifications: #replies/<outreach id> opens that thread, #leads/picks opens Leads on My picks.
+  const [tab0, arg] = (location.hash.slice(1) || 'today').split('/');
+  const tab = tab0 || 'today';
+  if (tab === 'leads' && arg === 'picks') { state.picks = true; store.set('picks', '1'); }
   const fn = ROUTES[tab] || renderToday;
   document.getElementById('top-title').textContent = TITLES[tab] || 'Today';
   setSide(false);
@@ -918,7 +949,10 @@ async function route() {
   document.querySelectorAll('a[data-tab]').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   closeSheet();
   window.scrollTo(0, 0);
-  try { await fn(); } catch (e) {
+  try {
+    await fn();
+    if (tab === 'replies' && /^\d+$/.test(arg || '')) openThread({ outreach: { id: Number(arg) }, company: {} });
+  } catch (e) {
     if (state.authed) mount(h('div', { class: 'panel empty' }, h('h2', {}, 'Could not load this page'), h('p', {}, e.message), h('button', { class: 'btn', onclick: route }, 'Try again')));
   }
   if (tab !== 'today' && state.authed) updateBadgesSoon();

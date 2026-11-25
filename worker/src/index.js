@@ -2,6 +2,8 @@ import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile
 import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets, getThread } from './gmail.js';
 import { startOfDayUtc, windowState } from './time.js';
 import { authRoute, sessionFor, googleConfigured } from './auth.js';
+import { pushAll, pushConfigured } from './push.js';
+import { notifyReply, notifyProblem, notifyDaily, notifyTick, unreadReplies } from './notify.js';
 
 const SEND_CRON = '*/15 * * * *';
 
@@ -39,8 +41,18 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    if (event.cron === SEND_CRON) ctx.waitUntil(sendTick(env, {}).catch((e) => logRun(env, 'send', { error: e.message })));
-    else ctx.waitUntil(repliesTick(env).catch((e) => logRun(env, 'replies', { error: e.message })));
+    const fail = (kind) => async (e) => {
+      await logRun(env, kind, { error: e.message });
+      // Gmail sign-in and other errors that stop sending reach the phone once a day.
+      const s = await loadSettings(env.DB);
+      const day = new Date().toISOString().slice(0, 10);
+      if (/Gmail sign-in failed/.test(e.message)) await notifyProblem(env, s, `gmail-auth:${day}`, 'Gmail sign-in stopped working', 'Nothing can be sent or checked until you run "npm run gmail:auth" again and update GOOGLE_REFRESH_TOKEN.', '/#setup');
+      else await notifyProblem(env, s, `${kind}-error:${day}`, kind === 'send' ? 'Sending stopped with an error' : 'Checking replies failed', e.message.slice(0, 160), '/#today');
+    };
+    if (event.cron === SEND_CRON) {
+      ctx.waitUntil(sendTick(env, {}).catch(fail('send')));
+      ctx.waitUntil(loadSettings(env.DB).then((s) => notifyTick(env, s)).catch((e) => logRun(env, 'notify', { error: e.message })));
+    } else ctx.waitUntil(repliesTick(env).catch(fail('replies')));
   },
 };
 
@@ -58,7 +70,12 @@ async function route(req, env, url) {
     if (p === '/api/ingest/config' && m === 'GET') return json(await ingestConfig(env));
     if (p === '/api/ingest/known' && m === 'GET') return json(await knownKeys(env));
     if (p === '/api/ingest' && m === 'POST') return json(await ingest(env, await body()));
-    if (p === '/api/ingest/run' && m === 'POST') { await logRun(env, 'fetch', await body()); return json({ ok: true }); }
+    if (p === '/api/ingest/run' && m === 'POST') {
+      const stats = await body();
+      await logRun(env, 'fetch', stats);
+      await notifyDaily(env, await loadSettings(env.DB), stats).catch(() => {});
+      return json({ ok: true });
+    }
     return json({ error: 'Not found' }, 404);
   }
 
@@ -86,6 +103,10 @@ async function route(req, env, url) {
   const tm = p.match(/^\/api\/threads\/(\d+)(\/reply)?$/);
   if (tm && !tm[2] && m === 'GET') return json(await readThread(env, Number(tm[1])));
   if (tm && tm[2] && m === 'POST') return json(await replyThread(env, Number(tm[1]), await body()));
+  if (p === '/api/push/key' && m === 'GET') return json({ key: env.VAPID_PUBLIC_KEY || null, configured: pushConfigured(env), devices: (await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').first())?.n || 0 });
+  if (p === '/api/push/subscribe' && m === 'POST') return json(await pushSubscribe(env, req, await body()));
+  if (p === '/api/push/unsubscribe' && m === 'POST') { const b = await body(); await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?1').bind(String(b.endpoint || '')).run(); return json({ ok: true }); }
+  if (p === '/api/push/test' && m === 'POST') return json(await pushAll(env, { title: 'Notifications are on', body: 'Replies, the best time to DM, the daily lead summary and problems will show up here.', url: '/#today', tag: 'test', badge: await unreadReplies(env.DB) }, { urgency: 'high' }));
   if (p === '/api/drafts/todo' && m === 'GET') return json(await draftsTodo(env, url));
   const dm = p.match(/^\/api\/drafts\/(\d+)$/);
   if (dm && m === 'GET') return json(await draftLead(env, Number(dm[1])));
@@ -342,6 +363,8 @@ async function summary(env) {
     contacted,
     replies_total: by.replied || 0,
     replies_week: week?.n || 0,
+    unread_replies: await unreadReplies(db),
+    push: pushConfigured(env),
     reply_rate: contacted ? (by.replied || 0) / contacted : 0,
     leads_total: leadCount?.n || 0,
     last_fetch: fetchRun ? { at: fetchRun.started_at, stats: parse(fetchRun.stats, {}) } : null,
@@ -510,6 +533,18 @@ async function linkedinStatus(env, id, b) {
 
 // ---------------------------------------------------------------- Gmail conversations in the app
 
+// A device's push subscription (endpoint + keys from PushManager.subscribe). Only push services' https endpoints.
+async function pushSubscribe(env, req, b) {
+  const endpoint = String(b.endpoint || '');
+  const p256dh = String(b.keys?.p256dh || '');
+  const auth = String(b.keys?.auth || '');
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?\//i.test(endpoint) || endpoint.length > 1000 || !p256dh || !auth) return { error: 'That subscription is not valid.' };
+  await env.DB.prepare(`INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, failures) VALUES (?1, ?2, ?3, ?4, ?5, 0)
+    ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, failures = 0`)
+    .bind(endpoint, p256dh, auth, (req.headers.get('User-Agent') || '').slice(0, 200), nowIso()).run();
+  return { ok: true };
+}
+
 async function readThread(env, outreachId) {
   if (!gmailConfigured(env)) return { error: 'Gmail is not connected yet.' };
   const r = await env.DB.prepare(`${ROW_SELECT} WHERE o.id = ?1`).bind(outreachId).first();
@@ -518,6 +553,7 @@ async function readThread(env, outreachId) {
   const token = await getAccessToken(env);
   const messages = await getThread(env, token, r.gmail_thread_id);
   if (!messages) return { error: 'This thread was deleted in Gmail.' };
+  await env.DB.prepare('UPDATE outreach SET reply_seen_at = ?2 WHERE id = ?1').bind(outreachId, nowIso()).run();
   // Seeing the thread also refreshes its state (a reply that arrived since the last check).
   const waiting = ['sent', 'followed_up'].includes(r.status);
   const t = waiting ? await inspectThread(env, token, r.gmail_thread_id).catch(() => null) : null;
@@ -702,6 +738,7 @@ async function sendTick(env, { manual }) {
       } catch (e) {
         await db.prepare("UPDATE outreach SET status = 'failed', error = ?2, updated_at = ?3 WHERE id = ?1").bind(r.outreach_id, e.message, now()).run();
         stats.failed++;
+        await notifyProblem(env, s, `send:${r.outreach_id}`, `Couldn't send to ${r.name}`, e.message.slice(0, 160), '/#leads');
         if (/sign-in failed|401|403/.test(e.message)) break;
       }
     }
@@ -715,6 +752,12 @@ async function sendTick(env, { manual }) {
 
 async function applyThreadState(env, r, t) {
   const now = nowIso();
+  // Push only on the change (sent -> replied / bounced), never on a re-check.
+  if ((t.state === 'replied' && r.status !== 'replied') || (t.state === 'bounced' && r.status !== 'bounced')) {
+    const s = await loadSettings(env.DB);
+    if (t.state === 'replied') await notifyReply(env, s, { ...r, status: 'replied' }, t.snippet).catch(() => {});
+    else await notifyProblem(env, s, `bounce:${r.outreach_id}`, `Email to ${r.name} bounced`, `${r.email} doesn't exist. It's blocked now; try another founder there on LinkedIn.`, '/#replies').catch(() => {});
+  }
   if (t.state === 'replied') {
     await env.DB.prepare("UPDATE outreach SET status = 'replied', replied_at = ?2, reply_snippet = ?3, checked_at = ?2, updated_at = ?2 WHERE id = ?1")
       .bind(r.outreach_id, t.at || now, (t.snippet || '').slice(0, 400)).run();

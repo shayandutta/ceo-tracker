@@ -47,6 +47,17 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
 - `fetcher/sources/`: yc, hn, boards (Remote OK, Remotive, Himalayas, Jobicy, WWR, Working Nomads, Clearbit), ats
   (Ashby/Greenhouse/Lever), apollo.
 
+## Push notifications (added 2026-11-26)
+- Web Push from the Worker with no dependencies (`worker/src/push.js`: VAPID ES256 + RFC 8291 aes128gcm).
+  VAPID_PUBLIC_KEY / VAPID_SUBJECT are [vars] in wrangler.toml; VAPID_PRIVATE_JWK is a secret.
+- Rules in `worker/src/notify.js`, deduped through `notify_log`: reply (instant), best time to DM (8 AM Tue-Thu
+  in a pick's HQ time zone, `public/tz.js` shared with the app), daily lead summary (on /api/ingest/run),
+  problems (Gmail sign-in, failed send, bounce, no lead search for 30h), strong picks waiting (10 AM owner time).
+  No quiet hours (owner's choice). Icon badge = unread replies (`outreach.reply_seen_at`).
+- iPhone: only the installed home-screen app on iOS 16.4+; the sound is the system tone (web apps can't set one).
+- Secrets can't be typed through `!` commands in Claude Code (no stdin): they save empty values. Use the
+  Cloudflare dashboard or the owner's own terminal.
+
 ## Auth, iPhone, Inbox (added 2026-11-25)
 - `worker/src/auth.js`: Sign in with Google (web OAuth client, scopes openid email profile), allow-list in the
   ALLOWED_EMAILS secret (never commit the owner's address), sessions table (SHA-256 of the cookie), 30-day HttpOnly
