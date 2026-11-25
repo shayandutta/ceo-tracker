@@ -84,6 +84,18 @@ Open the workers.dev URL in Chrome → sign in with `APP_TOKEN` → **Setup**:
 fill your profile, and add your current employer's domain under *Never email* → menu → **Add to Home screen**.
 Then: *Email me a test* → review leads → **Resume sending**.
 
+## Sign in, iPhone app, Inbox
+- **Sign in with Google.** Create a second OAuth client in the same Google Cloud project: *Credentials* → *Create
+  credentials* → *OAuth client ID* → **Web application**, with the authorized redirect URI
+  `https://<your worker url>/auth/callback` (add `http://localhost:8787/auth/callback` for local runs). Then:
+  `npx wrangler secret put GOOGLE_WEB_CLIENT_ID`, `GOOGLE_WEB_CLIENT_SECRET`, and `ALLOWED_EMAILS` (your Google
+  address; comma separated if more than one). Sessions last 30 days; Setup has *Sign out on all devices*.
+  The access key (APP_TOKEN) still works as a fallback and for Claude Code's MCP server.
+- **iPhone.** Open the workers.dev URL in Safari → Share → **Add to Home Screen**. It opens full screen with its own
+  icon. Sign in with Google inside the installed app once (the installed app keeps its own cookies).
+- **Inbox.** Replies, waiting threads and bounces from your Gmail. Open one to read the whole thread and reply from
+  the app: it sends from your Gmail in the same thread. Only threads Cold Start started are shown.
+
 ## Tailored emails and LinkedIn notes (Claude Code, no API cost)
 Drafts are written by Claude Code on your Claude plan through a small MCP server (`mcp/server.js`, registered in
 `.mcp.json`). Nothing is sent by it.

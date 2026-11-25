@@ -5,37 +5,78 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Cold Start</title>
   <meta name="description" content="Find early-stage AI startups and email their founders about openings.">
-  <meta name="theme-color" content="#F2F5F3" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0E1311" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F3F5F4">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="Cold Start">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="preload" href="/fonts/inter-tight-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/outfit-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div id="app">
-    <header class="topbar">
-      <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="var(--accent)"/><path d="M8 11.5 16 17l8-5.5M8 11h16v11H8z" fill="none" stroke="var(--on-accent)" stroke-width="2" stroke-linejoin="round"/></svg>
+    <aside class="side" id="side" aria-label="Cold Start">
+      <a class="side-brand" href="#today">
+        <span class="side-logo"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#cs-mark"/></svg></span>
         <span>Cold Start</span>
-      </div>
-      <button id="refresh" class="icon-btn" aria-label="Refresh">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </button>
-    </header>
-    <main id="view" tabindex="-1"></main>
-    <nav class="tabbar" id="tabbar" aria-label="Sections">
-      <a href="#today" data-tab="today"><svg viewBox="0 0 24 24"><path d="M4 13h4v7H4zM10 8h4v12h-4zM16 4h4v16h-4z" fill="currentColor"/></svg><span>Today</span></a>
-      <a href="#review" data-tab="review"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z M8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Review</span><b class="badge" id="review-badge" hidden></b></a>
-      <a href="#leads" data-tab="leads"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Leads</span></a>
-      <a href="#replies" data-tab="replies"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Replies</span><b class="badge" id="reply-badge" hidden></b></a>
-      <a href="#setup" data-tab="setup"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Setup</span></a>
+      </a>
+      <nav class="side-nav tabbar" id="tabbar" aria-label="Sections">
+          <a href="#today" data-tab="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Today</span></a>
+          <a href="#review" data-tab="review"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3 3V20.5H6z M9 11h6M9 15h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg><span>Review</span><b class="badge" data-badge="review" hidden></b></a>
+          <a href="#leads" data-tab="leads"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Leads</span></a>
+          <a href="#replies" data-tab="replies"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9.5L5 20v-4H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Inbox</span><b class="badge" data-badge="replies" hidden></b></a>
+          <a href="#setup" data-tab="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Setup</span></a>
+      </nav>
+      <div class="side-foot"><b>Cold Start</b><span>Private job search · free tiers</span></div>
+    </aside>
+    <div class="side-scrim" id="side-scrim" hidden></div>
+    <div class="main-col">
+      <header class="topbar" id="topbar">
+        <button id="menu" class="sq-btn" type="button" aria-label="Open menu" aria-controls="side" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="1.6" fill="currentColor"/><circle cx="16" cy="8" r="1.6" fill="currentColor"/><circle cx="8" cy="16" r="1.6" fill="currentColor"/><circle cx="16" cy="16" r="1.6" fill="currentColor"/></svg>
+        </button>
+        <h1 class="top-title" id="top-title">Today</h1>
+        <form class="top-search" id="top-search" role="search">
+          <input type="search" id="top-q" placeholder="Search startups" aria-label="Search startups">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </form>
+        <div class="top-actions">
+          <button id="refresh" class="sq-btn" type="button" aria-label="Refresh">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <a class="sq-btn" href="#replies" aria-label="Inbox">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9M10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>
+            <b class="dot-badge" data-badge="replies" hidden></b>
+          </a>
+          <a class="me" href="#setup" aria-label="Your profile">
+            <span class="me-av" id="me-av">Y</span>
+            <span class="me-txt"><b id="me-name">You</b><small id="me-role">Software engineer</small></span>
+          </a>
+        </div>
+      </header>
+      <main id="view" tabindex="-1"></main>
+    </div>
+    <nav class="bottom-nav" aria-label="Sections">
+      <a href="#today" data-tab="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Today</span></a>
+      <a href="#review" data-tab="review"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3 3V20.5H6z M9 11h6M9 15h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg><span>Review</span><b class="badge" data-badge="review" hidden></b></a>
+      <a href="#leads" data-tab="leads"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Leads</span></a>
+      <a href="#replies" data-tab="replies"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9.5L5 20v-4H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Inbox</span><b class="badge" data-badge="replies" hidden></b></a>
+      <a href="#setup" data-tab="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Setup</span></a>
     </nav>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <defs>
+        <path id="cs-petal" d="M14,0 C26,-8 46,-7.6 46,0 C46,7.6 26,8 14,0 Z"/>
+        <g id="cs-mark" fill="currentColor">
+          <use href="#cs-petal" transform="translate(50 50) rotate(-90)"/><use href="#cs-petal" transform="translate(50 50) rotate(-30)"/>
+          <use href="#cs-petal" transform="translate(50 50) rotate(30)"/><use href="#cs-petal" transform="translate(50 50) rotate(90)"/>
+          <use href="#cs-petal" transform="translate(50 50) rotate(150)"/><use href="#cs-petal" transform="translate(50 50) rotate(210)"/>
+        </g>
+      </defs>
+    </svg>
     <div id="toast" role="status" aria-live="polite" hidden></div>
     <div id="sheet" class="sheet" hidden>
       <div class="sheet-backdrop" data-close></div>

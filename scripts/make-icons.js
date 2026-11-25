@@ -5,8 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'icons');
-const BG = [0x24, 0x43, 0xcf];
-const FG = [255, 255, 255];
+const BG = [0x10, 0xb9, 0x81]; // emerald #10B981
+const FG = [0x14, 0x12, 0x10]; // ink #141210
 
 function crc32(buf) {
   let c, crc = 0xffffffff;
@@ -75,4 +75,6 @@ fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(path.join(OUT, 'icon-192.png'), render(192, false));
 fs.writeFileSync(path.join(OUT, 'icon-512.png'), render(512, false));
 fs.writeFileSync(path.join(OUT, 'icon-512-maskable.png'), render(512, true));
+// iOS home screen: full-bleed square (iOS rounds the corners itself).
+fs.writeFileSync(path.join(OUT, 'apple-touch-icon.png'), render(180, true));
 console.log('icons written to public/icons');

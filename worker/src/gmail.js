@@ -103,3 +103,57 @@ export async function inspectThread(env, token, threadId) {
   }
   return { state: 'none' };
 }
+
+// ---------- full threads, for reading and replying inside the app ----------
+const header = (m, name) => (m.payload?.headers || []).find((h) => h.name.toLowerCase() === name)?.value || '';
+function decodeB64url(data) {
+  const bin = atob(String(data || '').replace(/-/g, '+').replace(/_/g, '/'));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+// First text/plain part; text/html (tags stripped) only when there is no plain text.
+function bodyText(payload) {
+  let plain = null, html = null;
+  const walk = (p) => {
+    if (!p) return;
+    if (p.mimeType === 'text/plain' && p.body?.data && plain === null) plain = decodeB64url(p.body.data);
+    else if (p.mimeType === 'text/html' && p.body?.data && html === null) html = decodeB64url(p.body.data);
+    for (const c of p.parts || []) walk(c);
+  };
+  walk(payload);
+  if (plain !== null) return plain;
+  if (html !== null) {
+    return html.replace(/<(br|\/p|\/div|\/li)[^>]*>/gi, '\n').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+  }
+  return '';
+}
+// Splits "the new text" from the quoted history ("On ... wrote:" and "> " lines) so the app can fold it away.
+function splitQuoted(text) {
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+  let cut = lines.findIndex((l, i) => /^On .+wrote:\s*$/i.test(l) || (/^On .+/.test(l) && /wrote:\s*$/i.test(lines[i + 1] || '')) || /^-{2,}\s*Original Message/i.test(l) || (i > 0 && /^From: .+/.test(l) && /^(Sent|Date): /i.test(lines[i + 1] || '')));
+  if (cut === -1) { cut = lines.findIndex((l) => /^>/.test(l)); }
+  const main = (cut === -1 ? lines : lines.slice(0, cut)).join('\n').trim();
+  const quoted = cut === -1 ? '' : lines.slice(cut).join('\n').trim();
+  return { main: main || String(text).trim(), quoted };
+}
+
+export async function getThread(env, token, threadId) {
+  const t = await gmail(token, `/threads/${threadId}?format=full`);
+  if (!t) return null;
+  const me = env.FROM_EMAIL.toLowerCase();
+  return (t.messages || []).map((m) => {
+    const from = header(m, 'from');
+    const { main, quoted } = splitQuoted(bodyText(m.payload));
+    return {
+      id: m.id,
+      from,
+      to: header(m, 'to'),
+      subject: header(m, 'subject'),
+      message_id: header(m, 'message-id'),
+      date: new Date(Number(m.internalDate)).toISOString(),
+      mine: from.toLowerCase().includes(me),
+      text: main.slice(0, 20000),
+      quoted: quoted.slice(0, 20000),
+    };
+  });
+}

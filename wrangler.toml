@@ -10,7 +10,7 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "ceo-outreach"
-database_id = "REPLACE_WITH_YOUR_D1_ID" # printed by: npx wrangler d1 create ceo-outreach
+database_id = "5f06d6c2-989b-451d-81ff-75dee55c9d4a"
 
 # Free plan cron triggers (UTC):
 #   every 15 min -> send queue (only acts inside your sending window)
@@ -19,7 +19,10 @@ database_id = "REPLACE_WITH_YOUR_D1_ID" # printed by: npx wrangler d1 create ceo
 crons = ["*/15 * * * *", "7,37 * * * *"]
 
 # Secrets (set with `npx wrangler secret put NAME`, never commit them):
-#   APP_TOKEN             access key you type into the app once
+#   GOOGLE_WEB_CLIENT_ID      "Web application" OAuth client for Sign in with Google (redirect: <url>/auth/callback)
+#   GOOGLE_WEB_CLIENT_SECRET
+#   ALLOWED_EMAILS            who may sign in, comma separated (your Google address)
+#   APP_TOKEN             access key: Claude Code's MCP server, and a fallback sign-in
 #   INGEST_TOKEN          used by the lead fetcher (GitHub Actions) to push leads
 #   GOOGLE_CLIENT_ID      Gmail OAuth client
 #   GOOGLE_CLIENT_SECRET

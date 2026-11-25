@@ -47,6 +47,16 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
 - `fetcher/sources/`: yc, hn, boards (Remote OK, Remotive, Himalayas, Jobicy, WWR, Working Nomads, Clearbit), ats
   (Ashby/Greenhouse/Lever), apollo.
 
+## Auth, iPhone, Inbox (added 2026-11-25)
+- `worker/src/auth.js`: Sign in with Google (web OAuth client, scopes openid email profile), allow-list in the
+  ALLOWED_EMAILS secret (never commit the owner's address), sessions table (SHA-256 of the cookie), 30-day HttpOnly
+  SameSite=Lax cookie, /auth/logout and /auth/logout-all. `/api/*` accepts a session or `Bearer APP_TOKEN`.
+- iPhone = the PWA (owner chose it over Capacitor/SwiftUI): apple-touch-icon 180, safe areas, standalone tweaks.
+  The service worker never touches /api or /auth.
+- Inbox: `GET /api/threads/:outreach_id` (full Gmail thread, quoted history split off) and
+  `POST /api/threads/:outreach_id/reply` (sends in-thread with In-Reply-To). Uses the existing gmail.send +
+  gmail.readonly scopes. Scoped to Cold Start threads only, not the whole mailbox.
+
 ## Tailored drafts (added 2026-11-25)
 - `mcp/server.js`: dependency-free stdio MCP server (tools `get_profile`, `list_leads_to_draft`, `get_lead`,
   `save_draft`; prompt `draft_picks`). It calls the Worker with `APP_TOKEN`. The owner chose Claude Code on the Max

@@ -7,7 +7,7 @@ const store = {
   del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
 
-const state = { token: store.get(TOKEN_KEY), summary: null, settings: null, leadsFilter: '', leadsQuery: '', minScore: null, picks: store.get('picks') === '1' };
+const state = { token: store.get(TOKEN_KEY), authed: false, me: null, summary: null, settings: null, leadsFilter: '', leadsQuery: '', minScore: null, picks: store.get('picks') === '1' };
 const view = document.getElementById('view');
 
 // ---------- element builder ----------
@@ -35,14 +35,20 @@ async function api(path, { method = 'GET', body } = {}) {
   try {
     res = await fetch(path, {
       method,
-      headers: { Authorization: `Bearer ${state.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      // Signed in with Google: the session cookie goes along by itself. An access key goes as a Bearer token.
+      headers: { ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      credentials: 'same-origin',
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
     throw new Error("You're offline. Check your connection and pull to refresh.");
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) { store.del(TOKEN_KEY); state.token = null; renderLogin(data.error); throw new Error(data.error || 'Signed out'); }
+  if (res.status === 401) {
+    store.del(TOKEN_KEY); state.token = null; state.authed = false;
+    renderLogin(path === '/api/me' ? null : data.error);
+    throw new Error(data.error || 'Signed out');
+  }
   if (!res.ok || data.error) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -84,7 +90,7 @@ const EMAIL_SRC = { posted: ['From their job post', 'good'], apollo: ['Apollo', 
 
 function postmark(score, small) {
   const cls = score >= 70 ? '' : score >= 50 ? 'mid' : 'low';
-  return h('div', { class: `postmark ${cls} ${small ? 'sm' : ''}`, title: `Match score ${score} of 100` }, h('b', {}, Math.round(score)), h('small', {}, 'match'));
+  return h('div', { class: `postmark ${cls} ${small ? 'sm' : ''}`, style: `--s:${Math.max(0, Math.min(100, Math.round(score)))}`, title: `Match score ${score} of 100` }, h('b', {}, Math.round(score)), h('small', {}, 'match'));
 }
 
 // ---------- lead card (used by Review and the detail sheet) ----------
@@ -151,6 +157,7 @@ function leadCard(item, { onDone, inSheet } = {}) {
 
   card.append(
     h('div', { class: 'lead-head' },
+      logoTile(c.name),
       h('div', { style: 'min-width:0' },
         o ? statusPill(o.status) : null,
         h('h2', { style: 'margin-top:8px' }, c.name),
@@ -158,7 +165,7 @@ function leadCard(item, { onDone, inSheet } = {}) {
       postmark(c.score)),
     chips, reasons,
     o?.draft_angle && h('p', { class: 'angle small' }, h('b', {}, 'Angle: '), o.draft_angle),
-    rolesEl, contactEl, letterEl, linkedinEl(item.people || []), links,
+    rolesEl, contactEl, letterEl, linkedinEl(item.people || [], item.linkedin_search, c), links,
   );
 
   // Actions depend on status
@@ -183,16 +190,107 @@ function leadCard(item, { onDone, inSheet } = {}) {
   }
   return card;
 }
+// ---------- When to DM: the founder's local time, from the company's head office ----------
+// Best: Tue–Thu 8–10 AM their time (start of their day, before meetings). OK: Mon–Fri 8 AM–6 PM.
+const US_TZ = {
+  'America/Los_Angeles': 'CA WA OR NV', 'America/Denver': 'CO UT NM ID MT WY', 'America/Phoenix': 'AZ',
+  'America/Chicago': 'TX IL MN MO TN WI LA OK KS NE AL IA AR MS ND SD',
+  'America/New_York': 'NY MA FL GA NC VA PA DC NJ MD OH MI CT RI NH VT ME SC DE KY IN WV',
+};
+const PLACE_TZ = [
+  [/\b(india|bengaluru|bangalore|mumbai|delhi|gurgaon|gurugram|noida|pune|hyderabad|chennai|kolkata)\b/i, 'Asia/Kolkata'],
+  [/\b(united kingdom|england|scotland|london|uk)\b/i, 'Europe/London'], [/\b(ireland|dublin)\b/i, 'Europe/Dublin'],
+  [/\b(portugal|lisbon)\b/i, 'Europe/Lisbon'], [/\b(finland|estonia|tallinn|helsinki|greece|romania|ukraine|bulgaria|lithuania|latvia)\b/i, 'Europe/Helsinki'],
+  [/\b(france|paris|germany|berlin|munich|spain|madrid|barcelona|netherlands|amsterdam|sweden|stockholm|switzerland|zurich|italy|milan|poland|warsaw|denmark|copenhagen|norway|oslo|austria|vienna|belgium|czech|prague|hungary|croatia|serbia)\b/i, 'Europe/Paris'],
+  [/\b(israel|tel aviv)\b/i, 'Asia/Jerusalem'], [/\b(turkey|istanbul)\b/i, 'Europe/Istanbul'], [/\b(uae|dubai|abu dhabi)\b/i, 'Asia/Dubai'], [/\b(saudi|riyadh)\b/i, 'Asia/Riyadh'], [/\b(jordan|amman)\b/i, 'Asia/Amman'], [/\bcayman\b/i, 'America/Cayman'],
+  [/\b(singapore)\b/i, 'Asia/Singapore'], [/\b(japan|tokyo)\b/i, 'Asia/Tokyo'], [/\b(korea|seoul)\b/i, 'Asia/Seoul'],
+  [/\b(hong kong)\b/i, 'Asia/Hong_Kong'], [/\b(china|shanghai|beijing|shenzhen)\b/i, 'Asia/Shanghai'], [/\b(indonesia|jakarta)\b/i, 'Asia/Jakarta'],
+  [/\b(philippines|manila)\b/i, 'Asia/Manila'], [/\b(vietnam)\b/i, 'Asia/Ho_Chi_Minh'], [/\b(pakistan|karachi|lahore)\b/i, 'Asia/Karachi'],
+  [/\b(bangladesh|dhaka)\b/i, 'Asia/Dhaka'], [/\b(sydney|nsw|melbourne|vic)\b.*australia|australia/i, 'Australia/Sydney'],
+  [/\b(new zealand|auckland)\b/i, 'Pacific/Auckland'], [/\b(brazil|são paulo|sao paulo|rio)\b/i, 'America/Sao_Paulo'],
+  [/\b(argentina|buenos aires)\b/i, 'America/Argentina/Buenos_Aires'], [/\b(mexico)\b/i, 'America/Mexico_City'],
+  [/\b(colombia|bogot)/i, 'America/Bogota'], [/\b(chile|santiago)\b/i, 'America/Santiago'],
+  [/\b(nigeria|lagos)\b/i, 'Africa/Lagos'], [/\b(kenya|nairobi)\b/i, 'Africa/Nairobi'], [/\b(egypt|cairo)\b/i, 'Africa/Cairo'],
+  [/\b(south africa|cape town|johannesburg)\b/i, 'Africa/Johannesburg'],
+  [/\b(BC|vancouver)\b.*canada/i, 'America/Vancouver'], [/\b(AB|calgary|edmonton)\b.*canada/i, 'America/Edmonton'], [/canada|toronto|montreal|ottawa/i, 'America/Toronto'],
+  [/\b(san francisco|sf|bay area|palo alto|mountain view|los angeles|seattle)\b/i, 'America/Los_Angeles'], [/\b(new york|nyc|boston|miami)\b/i, 'America/New_York'],
+];
+function tzForPlace(place) {
+  const p = String(place || '');
+  if (!p) return null;
+  const us = p.match(/,\s*([A-Z]{2}),\s*(USA|United States)/);
+  if (us) for (const [tz, states] of Object.entries(US_TZ)) if (states.split(' ').includes(us[1])) return tz;
+  for (const [re, tz] of PLACE_TZ) if (re.test(p)) return tz;
+  if (/\b(USA|United States)\b/.test(p)) return 'America/New_York';
+  return null;
+}
+const MY_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+function localParts(date, tz) {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: 'numeric', hourCycle: 'h23' }).formatToParts(date);
+  const get = (t) => f.find((x) => x.type === t)?.value;
+  return { day: get('weekday'), hour: Number(get('hour')) };
+}
+const fmtIn = (date, tz, opts) => new Intl.DateTimeFormat('en-US', { timeZone: tz, ...opts }).format(date);
+const isBest = ({ day, hour }) => ['Tue', 'Wed', 'Thu'].includes(day) && hour >= 8 && hour < 10;
+const isOk = ({ day, hour }) => !['Sat', 'Sun'].includes(day) && hour >= 8 && hour < 18;
+function nextBest(tz, from = new Date()) {
+  const t = new Date(Math.ceil(from.getTime() / 9e5) * 9e5); // next quarter hour
+  for (let i = 0; i < 7 * 24 * 4; i++, t.setTime(t.getTime() + 9e5)) if (isBest(localParts(t, tz))) return new Date(t);
+  return null;
+}
+function untilText(ms) {
+  const h = Math.floor(ms / 36e5), m = Math.round((ms % 36e5) / 6e4);
+  return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : h ? `${h}h ${m}m` : `${m}m`;
+}
+function dmTimingEl(c) {
+  let tz = tzForPlace(c.hq);
+  const guessed = !tz;
+  if (!tz) tz = 'America/New_York'; // HQ unknown: most of these startups are US based
+  const now = new Date();
+  const theirs = localParts(now, tz);
+  const zone = fmtIn(now, tz, { timeZoneName: 'short' }).split(' ').pop();
+  const status = isBest(theirs) ? ['good', 'Best time now'] : isOk(theirs) ? ['plain', 'OK now (work hours)'] : ['bad', 'Off hours there'];
+  const nb = isBest(theirs) ? null : nextBest(tz, now);
+  const t = (d, z) => fmtIn(d, z, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  return h('div', { class: 'dm-time stack', style: 'gap:4px' },
+    h('div', { class: 'row' },
+      h('span', { class: 'small', style: 'flex:1' }, h('b', {}, 'Their time: '), `${t(now, tz)} ${zone}`, h('span', { class: 'muted' }, guessed ? ' · HQ unknown, assuming US East' : ` · ${c.hq}`)),
+      h('span', { class: `pill ${status[0]}` }, status[1])),
+    h('div', { class: 'small muted' },
+      nb ? `Best window: Tue–Thu 8–10 AM their time. Next one opens ${t(nb, MY_TZ)} your time (in ${untilText(nb - now)}).`
+        : 'Send it now: weekday morning there, before their day fills up.'));
+}
+
 // LinkedIn: open the profile, paste the drafted note, then mark where you are with each person.
 const LI_STEPS = [['requested', 'Request sent'], ['connected', 'Connected'], ['messaged', 'Messaged']];
 async function copyText(text, msg) {
   try { await navigator.clipboard.writeText(text); toast(msg); }
   catch { toast('Copy failed. Long-press the text to copy it.', true); }
 }
-function linkedinEl(people) {
+function noteBlock(note, message, tailored) {
+  return [
+    h('p', { class: 'li-text small' }, note),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: () => copyText(note, 'Note copied. Paste it in "Add a note".') }, `Copy note (${note.length})`),
+      message && h('button', { class: 'btn', onclick: () => copyText(message, 'Message copied') }, 'Copy message for after they accept'),
+      h('span', { class: `pill ${tailored ? 'good' : 'plain'}` }, tailored ? 'Tailored' : 'Template')),
+  ];
+}
+function linkedinEl(people, search, company) {
+  if (!people.length && search) {
+    return h('div', { class: 'stack li', style: 'gap:10px' },
+      h('div', { class: 'eyebrow' }, 'LinkedIn'),
+      dmTimingEl(company),
+      h('div', { class: 'li-person stack', style: 'gap:6px' },
+        h('div', { class: 'row' },
+          h('span', { class: 'muted small', style: 'flex:1' }, 'No founder profile found yet.'),
+          h('a', { class: 'btn', href: search.url, target: '_blank', rel: 'noopener' }, 'Find founder on LinkedIn')),
+        noteBlock(search.note, search.message, false)));
+  }
   if (!people.length) return null;
   return h('div', { class: 'stack li', style: 'gap:10px' },
     h('div', { class: 'eyebrow' }, 'LinkedIn'),
+    dmTimingEl(company),
     people.map((p) => {
       const pills = h('div', { class: 'filters li-steps', role: 'group', 'aria-label': `LinkedIn status for ${p.name || p.first_name}` });
       const paint = (st) => pills.replaceChildren(...LI_STEPS.map(([v, label]) => h('button', {
@@ -208,12 +306,7 @@ function linkedinEl(people) {
         h('div', { class: 'row' },
           h('div', { style: 'min-width:0;flex:1' }, h('b', {}, p.name || p.first_name), p.title ? h('span', { class: 'muted' }, ` · ${p.title}`) : null),
           h('a', { class: 'btn', href: p.linkedin, target: '_blank', rel: 'noopener' }, 'Open profile')),
-        p.li_note
-          ? [h('p', { class: 'li-text small' }, p.li_note),
-             h('div', { class: 'row' },
-               h('button', { class: 'btn primary', onclick: () => copyText(p.li_note, 'Note copied. Paste it in "Add a note".') }, `Copy note (${p.li_note.length})`),
-               p.li_message && h('button', { class: 'btn', onclick: () => copyText(p.li_message, 'Message copied') }, 'Copy message for after they accept'))]
-          : h('p', { class: 'hint small muted', style: 'margin:0' }, 'No note drafted yet. Run /mcp__cold-start__draft_picks in Claude Code.'),
+        noteBlock(p.note, p.message, p.tailored),
         pills);
     }));
 }
@@ -270,27 +363,104 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.h
 
 // ================= Views =================
 
+// Company initial on a tinted tile (stands in for a logo). The colour is stable per name.
+const TILE_COLORS = ['#52A985', '#4F46E5', '#E07A3F', '#0EA5A4', '#7C5CDB', '#D9534F', '#2D7A5A', '#C2870E'];
+function logoTile(name, small) {
+  const n = String(name || '?');
+  let hsh = 0; for (const ch of n) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
+  return h('span', { class: `logo-tile ${small ? 'sm' : ''}`, style: `--tile:${TILE_COLORS[hsh % TILE_COLORS.length]}`, 'aria-hidden': 'true' }, n.trim()[0]?.toUpperCase() || '?');
+}
+const SVG = (inner) => { const s = h('span', { 'aria-hidden': 'true', style: 'display:contents' }); s.innerHTML = `<svg viewBox="0 0 24 24">${inner}</svg>`; return s; };
+
+// A lead as the kit's job card: logo, pay, name, where, tags. The first card in a strip is the green one.
+function pickCard(it, onClick) {
+  const c = it.company;
+  const tags = [c.prefs?.india && 'Open to India', c.team_size && `${c.team_size} people`, c.batch && `YC ${c.batch}`].filter(Boolean).slice(0, 3);
+  return h(onClick ? 'button' : 'div', { class: 'pick-card', type: onClick ? 'button' : null, onclick: onClick },
+    h('div', { class: 'top' }, logoTile(c.name), c.salary_max ? h('span', { class: 'pay' }, `$${Math.round(c.salary_max / 1000)}k`, h('small', {}, ' /yr')) : null),
+    h('h3', {}, c.name),
+    h('div', { class: 'where' }, c.hq || c.location || 'Remote'),
+    h('div', { class: 'tags' }, tags.map((t) => h('span', {}, t))));
+}
+
+async function signOut(everywhere) {
+  await fetch(everywhere ? '/auth/logout-all' : '/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  store.del(TOKEN_KEY); state.token = null; state.authed = false; state.me = null; state.settings = null;
+  location.hash = '#today';
+  renderLogin();
+}
+
+function setSignedIn(on) {
+  document.body.classList.toggle('signed-out', !on);
+}
+
+// Landing page (signed out). It grows as features land.
 function renderLogin(msg) {
-  document.getElementById('tabbar').hidden = true;
-  const key = h('input', { type: 'password', id: 'access-key', autocomplete: 'current-password', placeholder: 'Your access key' });
+  setSignedIn(false);
+  const key = h('input', { type: 'password', id: 'access-key', autocomplete: 'current-password', placeholder: 'Your access key', 'aria-label': 'Access key' });
   const go = async (e) => {
     e.preventDefault();
     state.token = key.value.trim();
+    if (!state.token) { key.focus(); return; }
     try {
-      await api('/api/summary');
+      state.me = await api('/api/me');
       store.set(TOKEN_KEY, state.token);
-      document.getElementById('tabbar').hidden = false;
+      state.authed = true;
+      setSignedIn(true);
       route();
     } catch (err) { toast(err.message, true); }
   };
-  mount(h('div', { class: 'login' }, h('form', { class: 'panel', onsubmit: go },
-    h('div', { class: 'eyebrow' }, 'Private app'),
-    h('h1', { style: 'font-size:26px' }, 'Sign in to Cold Start'),
-    h('p', { class: 'sub' }, 'Enter the access key you set as APP_TOKEN when you deployed. This phone will remember it.'),
-    msg && h('p', { class: 'small', style: 'color:var(--bad);margin:0' }, msg),
-    key,
-    h('button', { class: 'btn primary big', type: 'submit' }, 'Sign in'))));
-  key.focus();
+  // Sign in with Google first; the access key stays as a fallback (and for local runs without Google set up).
+  const urlErr = new URLSearchParams(location.search).get('auth_error');
+  if (urlErr) history.replaceState(null, '', '/#signin');
+  msg = msg || urlErr;
+  const keyForm = h('form', { class: 'signin-key', onsubmit: go },
+    h('div', { class: 'signin-box' }, SVG('<rect x="4" y="10" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8"/>'), key, h('button', { class: 'btn primary', type: 'submit' }, 'Sign in')),
+    h('p', { class: 'hint' }, 'The access key you set as APP_TOKEN. This device remembers it.'));
+  const google = h('a', { class: 'btn google big', href: '/auth/google' });
+  google.innerHTML = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg><span>Continue with Google</span>';
+  const keyToggle = h('button', { class: 'btn ghost', type: 'button', onclick: () => { keyForm.hidden = !keyForm.hidden; if (!keyForm.hidden) key.focus(); } }, 'Use an access key instead');
+  const signinEl = h('div', { class: 'signin', id: 'signin' },
+    msg && h('p', { class: 'err', role: 'alert' }, msg),
+    google, keyToggle, keyForm);
+  keyForm.hidden = true;
+  api('/api/auth/options').then((o) => {
+    if (!o.google) { google.remove(); keyToggle.remove(); keyForm.hidden = false; }
+  }).catch(() => {});
+
+  const sample = (name, pay, hq, tags) => ({ company: { name, salary_max: pay, hq, prefs: { india: tags.includes('india') }, team_size: tags.find((t) => typeof t === 'number'), batch: tags.includes('yc') ? 'W24' : null } });
+  const brand = h('a', { class: 'land-brand', href: '#' }, h('span', { class: 'side-logo' }), 'Cold Start');
+  brand.firstChild.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><use href="#cs-mark"/></svg>';
+  const hl = h('span', { class: 'hl' }, 'founder');
+  hl.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 8 C 50 2, 120 2, 198 6 M8 10 C 60 6, 140 6, 190 9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>');
+  const ICON = {
+    find: '<circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+    write: '<path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
+    send: '<path d="M3 11.5 21 4l-7.5 18-2.5-8z M11 14l10-10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
+  };
+  mount(h('div', { class: 'landing' },
+    h('nav', { class: 'land-nav', 'aria-label': 'Cold Start' }, brand,
+      h('a', { class: 'btn primary', href: '#signin', onclick: (e) => { e.preventDefault(); signinEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 'Sign in')),
+    h('section', { class: 'land-hero' },
+      h('div', { class: 'land-copy' },
+        h('h1', {}, 'Write to the ', hl, ' before the job post fills up'),
+        h('p', { class: 'lede' }, 'Cold Start finds early-stage AI startups that hire remote engineers open to India, drafts a note about what each one builds, and sends it from your Gmail at a safe pace.'),
+        signinEl),
+      h('div', { class: 'preview', 'aria-label': 'Example leads' },
+        pickCard(sample('Agent infra startup', 150000, 'San Francisco, CA, USA', ['india', 7, 'yc'])),
+        pickCard(sample('Dev tools for LLM apps', 120000, 'London, United Kingdom', ['india', 12])),
+        pickCard(sample('AI support platform', 90000, 'Bengaluru, India', ['india', 5])),
+        h('p', { class: 'preview-note' }, 'Example leads'))),
+    h('section', { class: 'sources' },
+      h('p', {}, 'Leads come from'),
+      h('ul', {}, ['Y Combinator', 'Hacker News', 'Remote OK', 'Himalayas', 'We Work Remotely', 'Remotive'].map((x) => h('li', {}, x)))),
+    h('section', { class: 'how' }, h('div', { class: 'how-in' },
+      h('h2', {}, 'How it works'),
+      h('div', { class: 'how-grid' },
+        [['find', 'Find', 'Startups that hire remote engineers open to India and can clearly pay. Your picks rank first: small team, short hiring process.'],
+         ['write', 'Write', 'Claude drafts an email and a short LinkedIn note for each founder from the projects you list. You read and approve every one.'],
+         ['send', 'Reach', 'Emails go out from your Gmail inside a daily limit. LinkedIn notes copy in one tap, with the best time to send in their time zone.']]
+          .map(([ic, t, d]) => h('article', { class: 'how-card' }, h('span', { class: 'ic' }, SVG(ICON[ic])), h('h3', {}, t), h('p', {}, d))))))));
 }
 
 const STATE_COPY = {
@@ -312,26 +482,38 @@ async function renderToday() {
   const [title, dot, desc] = STATE_COPY[s.state] || STATE_COPY.paused;
   const pct = Math.min(100, Math.round((s.sent_today / Math.max(1, s.daily_cap)) * 100));
   const toggle = h('button', {
-    class: `btn big block ${s.paused ? 'primary' : ''}`,
+    class: `btn ${s.paused ? 'primary' : ''}`,
     onclick: (e) => act(e.currentTarget, async () => { await api('/api/settings', { method: 'PUT', body: { paused: !s.paused } }); renderToday(); }, s.paused ? 'Sending resumed' : 'Paused'),
   }, s.paused ? 'Resume sending' : 'Pause sending');
 
   const waiting = s.counts.queued || 0;
+  // Top picks waiting for review, as the kit's "Popular" cards. Filled in after the page shows.
+  const strip = h('div', { class: 'strip' });
+  const picksStrip = h('section', { class: 'picks-strip' },
+    h('div', { class: 'strip-head' }, h('h2', {}, 'Top picks to review'), h('a', { href: '#review', onclick: () => { state.picks = true; store.set('picks', '1'); } }, 'Review picks')),
+    strip);
+  api('/api/queue?picks=1&min_score=0').then((q) => {
+    if (!q.items.length) { picksStrip.remove(); return; }
+    strip.replaceChildren(...q.items.slice(0, 8).map((it) => pickCard(it, () => openSheet(it, renderToday))));
+  }).catch(() => picksStrip.remove());
   const approved = s.counts.approved || 0;
 
   mount(
     h('div', { class: 'page-head' }, h('div', {},
-      h('div', { class: 'eyebrow' }, new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })),
-      h('h1', {}, 'Today'))),
+      h('div', { class: 'eyebrow' }, `${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })} · ${waiting ? `${waiting} waiting for review` : 'all caught up'}`),
+      h('h1', {}, 'Find founders,\nwrite & reach.'))),
     h('section', { class: 'status-card' },
-      h('div', { class: 'status-line' }, h('span', { class: `status-dot ${dot}` }), h('span', { class: 'status-title' }, title)),
+      // The card's one action sits top right, next to the status.
+      h('div', { class: 'status-line' }, h('span', { class: `status-dot ${dot}` }), h('span', { class: 'status-title' }, title),
+        h('span', { class: 'spacer' }),
+        s.state === 'no_profile' ? h('a', { class: 'btn primary', href: '#setup' }, 'Finish setup')
+          : s.state !== 'no_gmail' ? toggle : h('a', { class: 'btn', href: '#setup' }, 'Open setup')),
       h('p', { class: 'sub', style: 'margin:0' }, desc(s)),
       h('div', { class: 'stack', style: 'gap:6px' },
         h('div', { class: 'row small' }, h('span', { class: 'num' }, `${s.sent_today} / ${s.daily_cap}`), h('span', { class: 'muted' }, 'emails sent today'),
           h('span', { class: 'spacer' }), h('span', { class: 'pill plain' }, s.auto_send ? 'Auto-send on' : 'You approve each email')),
-        h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: `width:${pct}%` }))),
-      s.state === 'no_profile' ? h('a', { class: 'btn big block primary', href: '#setup' }, 'Finish setup')
-        : s.state !== 'no_gmail' ? toggle : h('a', { class: 'btn big block', href: '#setup' }, 'Open setup')),
+        h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: `width:${pct}%` })))),
+    picksStrip,
     h('section', { class: 'stats' },
       h('a', { class: 'stat', href: '#review' }, h('span', { class: 'v' }, waiting), h('span', { class: 'k' }, 'waiting for your review')),
       h('a', { class: 'stat', href: '#leads', onclick: () => { state.leadsFilter = 'approved'; } }, h('span', { class: 'v' }, approved), h('span', { class: 'k' }, 'approved, sending soon')),
@@ -438,13 +620,20 @@ async function renderLeads() {
     const qs = new URLSearchParams({ q: state.leadsQuery, status: state.leadsFilter, offset: String(offset), picks: state.picks ? '1' : '0' });
     const r = await api(`/api/leads?${qs}`);
     const rows = r.items.map((it) => h('button', { class: 'list-item', onclick: () => openSheet(it, () => load(false)) },
-      postmark(it.company.score, true),
+      logoTile(it.company.name),
       h('div', { style: 'min-width:0' },
         h('div', { class: 'n' }, it.company.name, it.company.pick ? h('span', { class: 'pick-dot', title: 'My pick' }, ' ★') : null,
           it.outreach?.drafted_at ? h('span', { class: 'pick-dot', title: 'Tailored draft' }, ' ✎') : null,
           it.people?.length ? h('span', { class: 'muted small', title: 'Founders on LinkedIn' }, ` · in ${it.people.length}`) : null),
-        h('div', { class: 'm' }, [it.company.team_size ? `${it.company.team_size} people` : null, pay(it.company), it.company.one_liner].filter(Boolean).join(' · '))),
-      statusPill(it.outreach?.status)));
+        h('div', { class: 'm' }, [it.company.hq || it.company.location, it.company.one_liner].filter(Boolean).join(' • ')),
+        h('div', { class: 'tags' },
+          it.company.pick && h('span', { class: 'tag a' }, 'My pick'),
+          it.company.prefs?.india && h('span', { class: 'tag g' }, 'Open to India'),
+          it.company.team_size && h('span', { class: 'tag i' }, `${it.company.team_size} people`),
+          pay(it.company) && h('span', { class: 'tag g' }, pay(it.company)))),
+      h('div', { class: 'right' },
+        statusPill(it.outreach?.status),
+        h('div', { class: 'score-bar' }, h('i', {}, h('b', { style: `width:${Math.round(it.company.score)}%` })), h('span', {}, h('strong', {}, Math.round(it.company.score)), ' match')))));
     if (append) listEl.append(...rows); else listEl.replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' }, h('p', {}, 'No startups match. Try another filter.'))]));
     more.hidden = r.items.length < 50;
   };
@@ -469,20 +658,64 @@ async function renderLeads() {
 async function renderReplies() {
   mount(h('div', { class: 'skeleton' }));
   const r = await api('/api/replies');
-  const replied = r.items.filter((it) => it.outreach.status === 'replied');
-  const bounced = r.items.filter((it) => it.outreach.status === 'bounced');
-  const row = (it) => h('button', { class: 'list-item', onclick: () => openSheet(it, renderReplies) },
-    h('div', { class: 'avatar', 'aria-hidden': 'true' }, (it.contact?.first_name || it.company.name)[0].toUpperCase()),
+  const groups = {
+    replied: r.items.filter((it) => it.outreach.status === 'replied'),
+    waiting: r.items.filter((it) => ['sent', 'followed_up'].includes(it.outreach.status)),
+    bounced: r.items.filter((it) => it.outreach.status === 'bounced'),
+  };
+  const tab = state.inboxTab && groups[state.inboxTab] ? state.inboxTab : 'replied';
+  const tabs = h('div', { class: 'filters', role: 'group', 'aria-label': 'Conversations' },
+    [['replied', 'Replied'], ['waiting', 'Waiting'], ['bounced', 'Bounced']].map(([k, label]) =>
+      h('button', { 'aria-pressed': String(k === tab), onclick: () => { state.inboxTab = k; renderReplies(); } }, `${label} ${groups[k].length || ''}`.trim())));
+  const row = (it) => h('button', { class: `list-item convo ${it.outreach.status === 'replied' ? 'unread' : ''}`, onclick: () => openThread(it) },
+    logoTile(it.company.name),
     h('div', { style: 'min-width:0' },
-      h('div', { class: 'n' }, `${it.contact?.first_name || ''} · ${it.company.name}`),
-      h('div', { class: 'm' }, it.outreach.reply_snippet || 'Open in Gmail to read')),
-    h('span', { class: 'small muted' }, ago(it.outreach.replied_at || it.outreach.updated_at)));
+      h('div', { class: 'n' }, it.contact?.name || it.contact?.first_name || it.company.name, h('span', { class: 'muted small' }, `  ${it.company.name}`)),
+      h('div', { class: 'm' }, it.outreach.reply_snippet || (it.outreach.status === 'bounced' ? 'Bounced' : `You: ${it.preview?.subject || 'sent'}`))),
+    h('div', { class: 'right' }, h('span', { class: 'small muted' }, ago(it.outreach.replied_at || it.outreach.sent_at || it.outreach.updated_at)), statusPill(it.outreach.status)));
+  const EMPTY = {
+    replied: ['No replies yet', 'Founders usually answer within 2–5 days. Replies land here and in Gmail.'],
+    waiting: ['Nothing waiting', 'Emails you send show up here until someone replies.'],
+    bounced: ['No bounces', 'Addresses that bounce are blocked automatically and listed here.'],
+  };
+  const list = groups[tab];
   mount(
-    h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Checked every 30 minutes'), h('h1', {}, 'Replies'))),
-    replied.length ? h('div', { class: 'list' }, replied.map(row))
-      : h('div', { class: 'panel empty' }, h('h2', {}, 'No replies yet'), h('p', {}, 'Founders usually answer within 2–5 days. Follow-ups stop automatically when someone replies.')),
-    bounced.length ? h('div', { class: 'stack' }, h('div', { class: 'eyebrow' }, `${bounced.length} bounced (address blocked automatically)`), h('div', { class: 'list' }, bounced.map(row))) : null,
-  );
+    h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Your Gmail conversations with founders. Checked every 30 minutes.'), h('h1', {}, 'Inbox'))),
+    tabs,
+    list.length ? h('div', { class: 'list' }, list.map(row))
+      : h('div', { class: 'panel empty' }, h('h2', {}, EMPTY[tab][0]), h('p', {}, EMPTY[tab][1])));
+}
+
+// A Gmail thread inside the app: their messages left, yours right, a reply box at the bottom.
+async function openThread(it) {
+  const body = document.getElementById('sheet-body');
+  sheet.hidden = false;
+  document.body.style.overflow = 'hidden';
+  body.replaceChildren(h('div', { class: 'skeleton', style: 'height:260px' }));
+  let t;
+  try { t = await api(`/api/threads/${it.outreach.id}`); }
+  catch (e) {
+    body.replaceChildren(h('div', { class: 'panel empty' }, h('h2', {}, "Can't open this conversation"), h('p', {}, e.message),
+      it.outreach.thread_id ? h('a', { class: 'btn', href: gmailLink(it.outreach.thread_id), target: '_blank', rel: 'noopener' }, 'Open in Gmail') : null));
+    return;
+  }
+  const bubbles = t.messages.map((m) => h('article', { class: `bubble ${m.mine ? 'mine' : 'theirs'}` },
+    h('div', { class: 'b-meta' }, m.mine ? 'You' : (m.from.replace(/<.*>/, '').replace(/"/g, '').trim() || m.from), ' · ', new Date(m.date).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })),
+    h('div', { class: 'b-text' }, m.text),
+    m.quoted ? h('details', { class: 'b-quoted' }, h('summary', {}, 'Show earlier text'), h('pre', {}, m.quoted)) : null));
+  const box = h('textarea', { id: 'reply-box', rows: 4, placeholder: `Reply to ${t.first_name || t.company}…`, 'aria-label': 'Your reply' });
+  const send = h('button', { class: 'btn primary', type: 'submit' }, 'Send reply');
+  const form = h('form', { class: 'composer', onsubmit: async (e) => {
+    e.preventDefault();
+    const r = await act(send, () => api(`/api/threads/${t.outreach_id}/reply`, { method: 'POST', body: { body: box.value } }), (x) => `Reply sent to ${x.to}`);
+    if (r) openThread(it);
+  } }, box, h('div', { class: 'row' }, h('span', { class: 'small muted', style: 'flex:1' }, 'Sends from your Gmail, in this thread.'),
+    it.outreach.thread_id ? h('a', { class: 'btn ghost', href: gmailLink(it.outreach.thread_id), target: '_blank', rel: 'noopener' }, 'Open in Gmail') : null, send));
+  body.replaceChildren(h('div', { class: 'thread' },
+    h('header', { class: 'thread-head' }, logoTile(t.company), h('div', {}, h('h2', {}, t.company), h('div', { class: 'small muted' }, t.to)), statusPill(t.status)),
+    h('div', { class: 'bubbles' }, bubbles),
+    form));
+  body.querySelector('.bubbles')?.lastElementChild?.scrollIntoView({ block: 'end' });
 }
 
 // ---------- Setup ----------
@@ -549,6 +782,12 @@ async function renderSetup() {
       area('followup_body', 'Follow-up email')),
 
     h('section', { class: 'panel stack' },
+      h('h2', { class: 'section-title' }, 'LinkedIn'),
+      h('p', { class: 'sub', style: 'margin:0' }, 'Ready-made on every founder. A tailored draft from Claude Code replaces them. Notes are cut to 200 characters.'),
+      area('li_note', 'Connection note', 'Uses {first_name}, {company}, {li_topic} (": what they build", when short), {my_role}, {li_role} (" and saw your … opening").'),
+      area('li_message', 'Message after they accept', 'Same {vars} as the email. Lines with an empty link are left out.', true)),
+
+    h('section', { class: 'panel stack' },
       h('h2', { class: 'section-title' }, 'Sending'),
       toggle('auto_send', 'Send without my approval', 'When on, the best leads above the minimum score go out automatically.'),
       h('div', { class: 'grid-2' },
@@ -587,7 +826,8 @@ async function renderSetup() {
     h('section', { class: 'panel stack' },
       h('h2', { class: 'section-title' }, 'This phone'),
       h('div', { class: 'row' },
-        h('button', { class: 'btn', type: 'button', onclick: () => { store.del(TOKEN_KEY); state.token = null; renderLogin(); } }, 'Sign out'),
+        h('button', { class: 'btn', type: 'button', onclick: () => signOut(false) }, 'Sign out'),
+        state.me?.via === 'google' && h('button', { class: 'btn danger', type: 'button', onclick: () => signOut(true) }, 'Sign out on all devices'),
         installButton())),
 
     h('div', { class: 'savebar' }, h('button', {
@@ -601,7 +841,19 @@ async function renderSetup() {
     }, 'Save settings')),
   );
 
-  mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Profile, email and limits'), h('h1', {}, 'Setup'))), form);
+  // Underline tabs over the sections (JobHuntly settings); Save keeps working for all of them.
+  const sections = [...form.querySelectorAll(':scope > section')];
+  const names = sections.map((sec) => sec.querySelector('h2')?.textContent || 'Section');
+  let active = Math.min(state.setupTab || 0, sections.length - 1);
+  const tabs = h('div', { class: 'setup-tabs', role: 'tablist' });
+  const show = (i) => {
+    active = i; state.setupTab = i;
+    sections.forEach((sec, k) => { sec.hidden = k !== i; });
+    tabs.querySelectorAll('button').forEach((b, k) => b.setAttribute('aria-selected', String(k === i)));
+  };
+  tabs.append(...names.map((n, i) => h('button', { type: 'button', role: 'tab', onclick: () => show(i) }, n)));
+  show(active);
+  mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Your profile, email templates and limits'), h('h1', {}, 'Setup'))), tabs, form);
 }
 
 // ---------- install prompt ----------
@@ -615,29 +867,61 @@ function installButton() {
 
 // ---------- badges ----------
 function updateBadges(s) {
-  const rb = document.getElementById('review-badge');
   const q = s.counts.queued || 0;
-  rb.hidden = !q; rb.textContent = q > 99 ? '99+' : q;
-  const pb = document.getElementById('reply-badge');
-  pb.hidden = !s.replies_week; pb.textContent = s.replies_week;
+  document.querySelectorAll('[data-badge="review"]').forEach((b) => { b.hidden = !q; b.textContent = q > 99 ? '99+' : q; });
+  document.querySelectorAll('[data-badge="replies"]').forEach((b) => { b.hidden = !s.replies_week; b.textContent = s.replies_week; });
 }
 let badgeTimer;
 function updateBadgesSoon() { clearTimeout(badgeTimer); badgeTimer = setTimeout(() => api('/api/summary').then(updateBadges).catch(() => {}), 1200); }
 
 // ---------- router ----------
+const TITLES = { today: 'Today', review: 'Review', leads: 'Leads', replies: 'Inbox', setup: 'Setup' };
+// The user chip in the top bar: name and role from Setup.
+async function fillMe() {
+  try {
+    if (!state.settings) state.settings = (await api('/api/settings')).settings;
+    const s = state.settings;
+    document.getElementById('me-name').textContent = s.my_name || state.me?.name || 'You';
+    document.getElementById('me-role').textContent = s.my_role ? s.my_role[0].toUpperCase() + s.my_role.slice(1) : 'Set up your profile';
+    const av = document.getElementById('me-av');
+    if (state.me?.picture) av.replaceChildren(h('img', { src: state.me.picture, alt: '', referrerpolicy: 'no-referrer' }));
+    else av.textContent = (s.my_name || state.me?.name || 'Y').trim()[0].toUpperCase();
+  } catch { /* signed out */ }
+}
+// Phone: the sidebar opens as a drawer.
+function setSide(open) {
+  document.body.classList.toggle('side-open', open);
+  document.getElementById('side-scrim').hidden = !open;
+  document.getElementById('menu').setAttribute('aria-expanded', String(open));
+}
+document.getElementById('menu').addEventListener('click', () => setSide(!document.body.classList.contains('side-open')));
+document.getElementById('side-scrim').addEventListener('click', () => setSide(false));
+// Top search: jumps to Leads with the query.
+document.getElementById('top-search').addEventListener('submit', (e) => {
+  e.preventDefault();
+  state.leadsQuery = document.getElementById('top-q').value.trim();
+  if (location.hash === '#leads') route(); else location.hash = '#leads';
+});
+
 const ROUTES = { today: renderToday, review: renderReview, leads: renderLeads, replies: renderReplies, setup: renderSetup };
 async function route() {
-  if (!state.token) return renderLogin();
-  document.getElementById('tabbar').hidden = false;
+  if (!state.authed) {
+    // A Google session cookie or a saved access key: ask the server who we are.
+    try { state.me = await api('/api/me'); state.authed = true; } catch { return; }
+  }
+  setSignedIn(true);
   const tab = (location.hash.slice(1) || 'today');
   const fn = ROUTES[tab] || renderToday;
-  document.querySelectorAll('.tabbar a').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  document.getElementById('top-title').textContent = TITLES[tab] || 'Today';
+  setSide(false);
+  fillMe();
+  document.querySelectorAll('a[data-tab]').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   closeSheet();
   window.scrollTo(0, 0);
   try { await fn(); } catch (e) {
-    if (state.token) mount(h('div', { class: 'panel empty' }, h('h2', {}, 'Could not load this page'), h('p', {}, e.message), h('button', { class: 'btn', onclick: route }, 'Try again')));
+    if (state.authed) mount(h('div', { class: 'panel empty' }, h('h2', {}, 'Could not load this page'), h('p', {}, e.message), h('button', { class: 'btn', onclick: route }, 'Try again')));
   }
-  if (tab !== 'today' && state.token) updateBadgesSoon();
+  if (tab !== 'today' && state.authed) updateBadgesSoon();
 }
 window.addEventListener('hashchange', route);
 document.getElementById('refresh').addEventListener('click', async (e) => {

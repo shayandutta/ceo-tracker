@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS companies (
   stage         TEXT,
   batch         TEXT,
   location      TEXT,
+  hq            TEXT,                        -- head office city, e.g. "San Francisco, CA, USA" (for DM timing)
   tags          TEXT,                        -- JSON array
   sources       TEXT,                        -- JSON array, e.g. ["yc","hn"]
   source_urls   TEXT,                        -- JSON array
@@ -79,6 +80,18 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Google sign-in sessions. id is a SHA-256 of the cookie value, never the value itself.
+CREATE TABLE IF NOT EXISTS sessions (
+  id          TEXT PRIMARY KEY,
+  email       TEXT NOT NULL,
+  name        TEXT,
+  picture     TEXT,
+  user_agent  TEXT,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_email ON sessions(email);
 
 CREATE TABLE IF NOT EXISTS runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -43,6 +43,12 @@ const DEFAULT_CFG = {
   exclude_domains: [], exclude_companies: [], apollo_credits_left: 0, hunter_credits_left: 0,
 };
 
+// Head office: the first non-remote place a source gave ("San Francisco, CA, USA; Remote" -> San Francisco).
+function hqOf(c) {
+  const parts = String(c.location || '').split(/;|\s\/\s/).map((s) => s.trim()).filter(Boolean);
+  return parts.find((p) => !/remote|anywhere|worldwide|global/i.test(p) && p.length < 80) || null;
+}
+
 // Email contacts first, then founders / CEO / CTO we only know on LinkedIn (for copy-and-paste notes in the app).
 const LEADER = /(founder|\bceo\b|chief executive|\bcto\b|chief technology)/i;
 function withLinkedInPeople(c) {
@@ -229,6 +235,7 @@ async function main() {
       sources: c.sources || [], source_urls: (c.source_urls || []).slice(0, 5),
       jobs: e.jobs, salary_min: e.salary_min, salary_max: e.salary_max, score: e.score, score_reasons: e.reasons,
       prefs: e.prefs, pick: e.pick,
+      hq: hqOf(c),
       about: String(c.long_description || '').replace(/\s+/g, ' ').trim().slice(0, 2000) || null,
       contacts: withLinkedInPeople(c),
     });

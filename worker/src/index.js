@@ -1,6 +1,7 @@
-import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile, DEFAULTS } from './settings.js';
-import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets } from './gmail.js';
+import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile, renderLinkedIn, DEFAULTS } from './settings.js';
+import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets, getThread } from './gmail.js';
 import { startOfDayUtc, windowState } from './time.js';
+import { authRoute, sessionFor, googleConfigured } from './auth.js';
 
 const SEND_CRON = '*/15 * * * *';
 
@@ -27,6 +28,9 @@ const bearer = (req) => (req.headers.get('Authorization') || '').replace(/^Beare
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname.startsWith('/auth/')) {
+      try { return (await authRoute(req, env, url)) || json({ error: 'Not found' }, 404); } catch (e) { return json({ error: e.message || String(e) }, 500); }
+    }
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       return await route(req, env, url);
@@ -58,8 +62,14 @@ async function route(req, env, url) {
     return json({ error: 'Not found' }, 404);
   }
 
-  if (!env.APP_TOKEN) return json({ error: 'The server has no access key yet. Run: npx wrangler secret put APP_TOKEN' }, 503);
-  if (!safeEq(bearer(req), env.APP_TOKEN)) return json({ error: 'That access key is wrong.' }, 401);
+  // Which sign-in options the landing page should show (no secrets).
+  if (p === '/api/auth/options' && m === 'GET') return json({ google: googleConfigured(env), key: Boolean(env.APP_TOKEN) });
+
+  // Signed in with Google (session cookie), or the access key as a Bearer token (Claude Code's MCP server, fallback).
+  const session = await sessionFor(req, env);
+  const keyOk = Boolean(env.APP_TOKEN) && safeEq(bearer(req), env.APP_TOKEN);
+  if (!session && !keyOk) return json({ error: bearer(req) ? 'That access key is wrong.' : 'Sign in to continue.' }, 401);
+  if (p === '/api/me' && m === 'GET') return json({ email: session?.email || null, name: session?.name || null, picture: session?.picture || null, via: session ? 'google' : 'key' });
 
   if (p === '/api/summary' && m === 'GET') return json(await summary(env));
   if (p === '/api/queue' && m === 'GET') return json(await queue(env, url));
@@ -73,6 +83,9 @@ async function route(req, env, url) {
   if (p === '/api/outreach/approve-all' && m === 'POST') return json(await approveAll(env, await body()));
   const om = p.match(/^\/api\/outreach\/(\d+)$/);
   if (om && m === 'POST') return json(await outreachAction(env, Number(om[1]), await body()));
+  const tm = p.match(/^\/api\/threads\/(\d+)(\/reply)?$/);
+  if (tm && !tm[2] && m === 'GET') return json(await readThread(env, Number(tm[1])));
+  if (tm && tm[2] && m === 'POST') return json(await replyThread(env, Number(tm[1]), await body()));
   if (p === '/api/drafts/todo' && m === 'GET') return json(await draftsTodo(env, url));
   const dm = p.match(/^\/api\/drafts\/(\d+)$/);
   if (dm && m === 'GET') return json(await draftLead(env, Number(dm[1])));
@@ -93,7 +106,7 @@ SELECT o.id AS outreach_id, o.status, o.subject AS o_subject, o.body AS o_body, 
        o.drafted_at, o.draft_angle,
        o.replied_at, o.reply_snippet, o.gmail_thread_id, o.gmail_message_id, o.error, o.updated_at AS o_updated,
        c.id AS company_id, c.key, c.name, c.domain, c.website, c.one_liner, c.team_size, c.stage, c.batch,
-       c.location, c.tags, c.sources, c.source_urls, c.jobs, c.salary_min, c.salary_max, c.score, c.score_reasons,
+       c.location, c.hq, c.tags, c.sources, c.source_urls, c.jobs, c.salary_min, c.salary_max, c.score, c.score_reasons,
        c.prefs, c.pick, c.created_at AS c_created,
        p.id AS contact_id, p.name AS contact_name, p.first_name, p.title AS contact_title, p.email,
        p.email_source, p.email_confidence, p.linkedin
@@ -104,7 +117,7 @@ LEFT JOIN contacts p ON p.id = o.contact_id`;
 function shape(r, settings, withPreview) {
   const company = {
     id: r.company_id, key: r.key, name: r.name, domain: r.domain, website: r.website, one_liner: r.one_liner,
-    team_size: r.team_size, stage: r.stage, batch: r.batch, location: r.location,
+    team_size: r.team_size, stage: r.stage, batch: r.batch, location: r.location, hq: r.hq,
     tags: parse(r.tags, []), sources: parse(r.sources, []), source_urls: parse(r.source_urls, []),
     jobs: parse(r.jobs, []), salary_min: r.salary_min, salary_max: r.salary_max,
     score: r.score, score_reasons: parse(r.score_reasons, []), prefs: parse(r.prefs, {}), pick: Boolean(r.pick),
@@ -178,15 +191,16 @@ async function knownKeys(env) {
 }
 
 const UPSERT_COMPANY = `
-INSERT INTO companies (key, name, domain, website, one_liner, about, team_size, stage, batch, location, tags, sources,
+INSERT INTO companies (key, name, domain, website, one_liner, about, hq, team_size, stage, batch, location, tags, sources,
                        source_urls, jobs, salary_min, salary_max, score, score_reasons, prefs, pick, created_at, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?21, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19, ?20, ?18, ?18)
+VALUES (?1, ?2, ?3, ?4, ?5, ?21, ?22, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19, ?20, ?18, ?18)
 ON CONFLICT(key) DO UPDATE SET
   name = excluded.name,
   domain = COALESCE(excluded.domain, companies.domain),
   website = COALESCE(excluded.website, companies.website),
   one_liner = COALESCE(excluded.one_liner, companies.one_liner),
   about = COALESCE(excluded.about, companies.about),
+  hq = COALESCE(excluded.hq, companies.hq),
   team_size = COALESCE(excluded.team_size, companies.team_size),
   stage = COALESCE(excluded.stage, companies.stage),
   batch = COALESCE(excluded.batch, companies.batch),
@@ -237,7 +251,7 @@ async function ingest(env, payload) {
     S(c.batch), S(c.location), J(c.tags), J(c.sources), J(c.source_urls), J(c.jobs), S(c.salary_min), S(c.salary_max),
     Number(c.score) || 0, J(c.score_reasons), now,
     JSON.stringify(c.prefs && typeof c.prefs === 'object' ? c.prefs : {}), c.pick ? 1 : 0,
-    S(String(c.about || '').slice(0, 2000)),
+    S(String(c.about || '').slice(0, 2000)), S(String(c.hq || '').slice(0, 120)),
   )));
   const idByKey = new Map();
   upserts.forEach((r) => { const row = r.results?.[0]; if (row) idByKey.set(row.key, row.id); });
@@ -347,7 +361,7 @@ async function queue(env, url) {
   const cond = 'o.status = ?1 AND c.score >= ?2 AND (?3 = 0 OR c.pick = 1) AND (?4 = 0 OR o.drafted_at IS NOT NULL)';
   const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE ${cond} ORDER BY (o.drafted_at IS NOT NULL) DESC, c.score DESC LIMIT 40`).bind(status, min, picks, drafted).all()).results;
   const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach o JOIN companies c ON c.id = o.company_id WHERE ${cond}`).bind(status, min, picks, drafted).first();
-  const items = await withPeople(env, rows.map((r) => shape(r, s, true)));
+  const items = await withPeople(env, rows.map((r) => shape(r, s, true)), s);
   return { items, total: total?.n || 0, min_score: min, picks: Boolean(picks), drafted: Boolean(drafted) };
 }
 
@@ -364,7 +378,7 @@ async function leads(env, url) {
   else if (status) { binds.push(status); where.push(`o.status = ?${binds.length}`); }
   const sql = `${ROW_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY c.score DESC LIMIT 50 OFFSET ${offset}`;
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results;
-  return { items: await withPeople(env, rows.map((r) => shape(r, s, true))), offset };
+  return { items: await withPeople(env, rows.map((r) => shape(r, s, true)), s), offset };
 }
 
 // ---------------------------------------------------------------- tailored drafts + LinkedIn
@@ -388,9 +402,24 @@ async function peopleFor(env, companyIds) {
   return out;
 }
 
-async function withPeople(env, items) {
+// Attaches founders on LinkedIn. Each gets the tailored note if one was drafted, else the template note.
+// Leads with no founder profile get a LinkedIn people-search link and a template note for whoever you find.
+async function withPeople(env, items, s) {
   const people = await peopleFor(env, [...new Set(items.map((it) => it.company.id))]);
-  for (const it of items) it.people = people.get(it.company.id) || [];
+  for (const it of items) {
+    const co = { ...it.company, jobs: JSON.stringify(it.company.jobs || []) };
+    it.people = (people.get(it.company.id) || []).map((p) => {
+      const auto = renderLinkedIn(s, co, p);
+      return { ...p, note: p.li_note || auto.note, message: p.li_message || auto.message, tailored: Boolean(p.li_note) };
+    });
+    if (!it.people.length) {
+      const q = encodeURIComponent(`${it.company.name} founder`);
+      it.linkedin_search = {
+        url: `https://www.linkedin.com/search/results/people/?keywords=${q}`,
+        ...renderLinkedIn(s, co, {}), // we don't know who you'll find, so "Hi there"
+      };
+    }
+  }
   return items;
 }
 
@@ -407,7 +436,7 @@ function draftView(r, s, people) {
   return {
     company_id: r.company_id, name: r.name, website: r.website, domain: r.domain, one_liner: r.one_liner,
     about: r.about, tags: parse(r.tags, []).slice(0, 12), batch: r.batch, team_size: r.team_size, stage: r.stage,
-    location: r.location, pick: Boolean(r.pick), score: r.score, score_reasons: parse(r.score_reasons, []),
+    location: r.location, hq: r.hq, pick: Boolean(r.pick), score: r.score, score_reasons: parse(r.score_reasons, []),
     jobs: parse(r.jobs, []).filter((j) => j.fit !== 'other').slice(0, 5).map((j) => ({ title: j.title, fit: j.fit, salary: j.salary, location: j.location, url: j.url })),
     email: r.outreach_id && contact ? {
       outreach_id: r.outreach_id, status: r.status, to: contact, drafted_at: r.drafted_at, angle: r.draft_angle,
@@ -479,9 +508,48 @@ async function linkedinStatus(env, id, b) {
   return { ok: true, status };
 }
 
+// ---------------------------------------------------------------- Gmail conversations in the app
+
+async function readThread(env, outreachId) {
+  if (!gmailConfigured(env)) return { error: 'Gmail is not connected yet.' };
+  const r = await env.DB.prepare(`${ROW_SELECT} WHERE o.id = ?1`).bind(outreachId).first();
+  if (!r) return { error: 'That conversation no longer exists.' };
+  if (!r.gmail_thread_id) return { error: 'Nothing was sent to this company yet.' };
+  const token = await getAccessToken(env);
+  const messages = await getThread(env, token, r.gmail_thread_id);
+  if (!messages) return { error: 'This thread was deleted in Gmail.' };
+  // Seeing the thread also refreshes its state (a reply that arrived since the last check).
+  const waiting = ['sent', 'followed_up'].includes(r.status);
+  const t = waiting ? await inspectThread(env, token, r.gmail_thread_id).catch(() => null) : null;
+  if (t) await applyThreadState(env, r, t);
+  return { outreach_id: r.outreach_id, company: r.name, to: r.email, first_name: r.first_name, status: t?.state === 'replied' ? 'replied' : r.status, messages };
+}
+
+async function replyThread(env, outreachId, b) {
+  if (!gmailConfigured(env)) return { error: 'Gmail is not connected yet.' };
+  const text = String(b.body || '').trim();
+  if (!text) return { error: 'Write a reply first.' };
+  if (text.length > 10000) return { error: 'That reply is too long (10,000 characters at most).' };
+  const r = await env.DB.prepare(`${ROW_SELECT} WHERE o.id = ?1`).bind(outreachId).first();
+  if (!r || !r.gmail_thread_id) return { error: 'Nothing was sent to this company yet.' };
+  const bounced = await env.DB.prepare("SELECT reason FROM suppression WHERE value = ?1 AND reason LIKE '%bounce%'").bind(String(r.email).toLowerCase()).first();
+  if (bounced) return { error: `${r.email} bounced earlier, so a reply would bounce too.` };
+  const token = await getAccessToken(env);
+  const messages = await getThread(env, token, r.gmail_thread_id);
+  const last = (messages || []).filter((m) => m.message_id).at(-1);
+  const theirs = (messages || []).filter((m) => !m.mine).at(-1);
+  const subject0 = last?.subject || r.o_subject || 'Hello';
+  const subject = /^re:/i.test(subject0) ? subject0 : `Re: ${subject0}`;
+  // Reply to whoever wrote last from their side (a founder may answer from another address).
+  const fromAddr = theirs?.from?.match(/<([^>]+)>/)?.[1] || theirs?.from || r.email;
+  const sent = await sendMail(env, token, { to: fromAddr, subject, body: text, threadId: r.gmail_thread_id, inReplyTo: last?.message_id || r.gmail_message_id });
+  await env.DB.prepare('UPDATE outreach SET updated_at = ?2 WHERE id = ?1').bind(outreachId, nowIso()).run();
+  return { ok: true, id: sent.id, to: fromAddr };
+}
+
 async function replies(env) {
   const s = await loadSettings(env.DB);
-  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status IN ('replied','bounced') ORDER BY COALESCE(o.replied_at, o.updated_at) DESC LIMIT 100`).all()).results;
+  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status IN ('replied','bounced','sent','followed_up') ORDER BY (o.status = 'replied') DESC, COALESCE(o.replied_at, o.sent_at, o.updated_at) DESC LIMIT 150`).all()).results;
   return { items: rows.map((r) => shape(r, s, false)) };
 }
 

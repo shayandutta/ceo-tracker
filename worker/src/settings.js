@@ -62,6 +62,17 @@ Thanks,
 {my_name}
 
 If this isn't relevant, just reply "no" and I won't email again.`,
+  // LinkedIn templates: shown ready to copy on every founder until a tailored draft replaces them.
+  // The connection note is cut to LinkedIn's 200-character limit (the {li_topic} part goes first).
+  li_note: "Hi {first_name}, love what {company} is building{li_topic}. I'm a {my_role}{li_role}. Would love to connect!",
+  li_message: `Thanks for connecting, {first_name}!
+
+I'm a {my_role} with {years_experience} of experience{stack_phrase}. {my_highlight}
+
+Would {company} have room for one more engineer? I'm happy to start with a short paid trial.
+
+Resume: {resume_link}
+GitHub: {github}`,
   followup_body: `Hi {first_name},
 
 Bumping this in case it got buried. I'd love to help {company} ship, and I'm happy to start with a small trial task.
@@ -125,6 +136,13 @@ function cleanOneLiner(s, company) {
   return t;
 }
 
+// ": the orchestrator for agentic workloads" when the one-liner is short enough for a 200-char note.
+function shortTopic(s) {
+  const t = String(s || '').trim().replace(/\s+/g, ' ').replace(/[.!\s]+$/, '');
+  if (!t || t.length > 60) return '';
+  return `: ${/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t}`;
+}
+
 function bestJob(company) {
   let jobs = [];
   try { jobs = JSON.parse(company?.jobs || '[]'); } catch { jobs = []; }
@@ -138,6 +156,9 @@ export function templateVars(settings, company, contact) {
     company: company?.name || 'your team',
     one_liner: cleanOneLiner(company?.one_liner, company?.name || 'your team'),
     role_hint: job ? ` I noticed you're hiring for ${job.title}.` : '',
+    stack_phrase: settings.my_stack ? `, mostly with ${settings.my_stack}` : '',
+    li_role: job ? ` and saw your ${job.title} opening` : '',
+    li_topic: shortTopic(company?.one_liner),
     my_name: settings.my_name,
     my_role: settings.my_role,
     my_stack: settings.my_stack,
@@ -178,6 +199,17 @@ export function renderEmail(settings, company, contact, override = {}) {
   // Custom and tailored emails keep the opt-out line too.
   if (override.body && !HAS_OPT_OUT.test(body)) body = `${body}\n\n${OPT_OUT}`;
   return { subject: renderTemplate(override.subject || settings.subject, vars), body };
+}
+
+// Ready-made LinkedIn note and message for one person, from the templates in settings.
+export const LI_NOTE_MAX = 200;
+export function renderLinkedIn(settings, company, person) {
+  const vars = templateVars(settings, company, person);
+  let note = renderTemplate(settings.li_note, vars);
+  if (note.length > LI_NOTE_MAX) note = renderTemplate(settings.li_note, { ...vars, li_topic: '' });
+  if (note.length > LI_NOTE_MAX) note = renderTemplate(settings.li_note, { ...vars, li_topic: '', li_role: '' });
+  if (note.length > LI_NOTE_MAX) note = note.slice(0, LI_NOTE_MAX - 1).replace(/\s+\S*$/, '') + '…';
+  return { note, message: renderTemplate(settings.li_message, vars) };
 }
 
 // Fields that must be filled before anything is sent.
