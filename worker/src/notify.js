@@ -6,8 +6,11 @@
 //   daily    after each lead search                 (from /api/ingest/run)
 //   problem  Gmail sign-in, failed send, bounce, no lead search for 30h
 //   nudge    strong picks waiting N days            (once a day, 10 AM in the owner's time zone)
+//   setup    steps still missing                    (every 3 days, 11 AM the owner's time, stops when done)
 import { pushAll, pushConfigured } from './push.js';
 import { tzForPlace } from '../../public/tz.js';
+import { gmailConfigured } from './gmail.js';
+import { missingProfile } from './settings.js';
 
 export async function unreadReplies(db) {
   const r = await db.prepare("SELECT COUNT(*) AS n FROM outreach WHERE status = 'replied' AND (reply_seen_at IS NULL OR reply_seen_at < replied_at)").first();
@@ -100,6 +103,25 @@ export async function notifyTick(env, s) {
       await once(env, `nudge:${mine.date}`, rows.length === 1
         ? { title: `${top.name} is still waiting`, body: `${Math.round(top.score)} match${pay}. It has waited ${days} days. Approve the email or send the LinkedIn note.`, url: '/#review', tag: 'nudge' }
         : { title: `${rows.length} strong picks are waiting`, body: `${listNames(rows.map((r) => r.name))} have waited ${Number(s.nudge_days) || 2}+ days. ${top.name} is the best match (${Math.round(top.score)}${pay}).`, url: '/#review', tag: 'nudge' });
+    }
+  }
+
+  // Setup steps still missing: one reminder every 3 days at 11 AM, until everything is done.
+  const dayIndex = Math.floor(Date.parse(`${mine.date}T00:00:00Z`) / 864e5);
+  if (s.notify_setup && mine.hour === 11 && dayIndex % 3 === 0) {
+    const todo = [];
+    if (!gmailConfigured(env)) todo.push('connect Gmail (sending and the Inbox are off)');
+    const ran = await db.prepare("SELECT COUNT(*) AS n FROM runs WHERE kind = 'fetch' AND started_at >= ?1").bind(new Date(Date.now() - 2 * 864e5).toISOString()).first();
+    if (!ran?.n) todo.push('turn on the daily lead search (GitHub Actions secrets)');
+    const missing = missingProfile(s);
+    if (missing.length) todo.push(`add ${missing.join(', ')} in Setup`);
+    if (!(s.my_projects || []).length) todo.push('list your projects so drafts can mention them');
+    if (todo.length) {
+      await once(env, `setup:${mine.date}`, {
+        title: todo.length === 1 ? 'One step left to finish Cold Start' : `${todo.length} steps left to finish Cold Start`,
+        body: `${todo[0][0].toUpperCase()}${todo.slice(0, 3).join('; ').slice(1)}.`,
+        url: '/#setup', tag: 'setup',
+      });
     }
   }
 

@@ -800,6 +800,7 @@ async function renderSetup() {
       toggle('notify_daily', 'Daily lead summary', 'After each lead search: how many new leads, emails and picks.'),
       toggle('notify_problems', 'Problems that need you', 'Gmail sign-in, failed sends, bounces, or no lead search for 30 hours.'),
       toggle('notify_nudge', 'Strong picks left waiting', 'Once a day at 10 AM your time.'),
+      toggle('notify_setup', 'Setup reminders', 'What is still missing (Gmail, lead search, profile), every 3 days until done.'),
       h('div', { class: 'grid-2' },
         num('nudge_min_score', 'Strong pick: match score from', null, { min: 0, max: 100 }),
         num('nudge_days', 'Remind after (days)', null, { min: 1, max: 14 })),
@@ -867,19 +868,75 @@ function pushControls() {
         } }, 'Turn off'));
     }
     return say('Get a notification when a founder replies, when it is the best time to DM, and more.',
-      h('button', { class: 'btn primary', type: 'button', onclick: async (e) => {
-        const btn = e.currentTarget;
-        const perm = await Notification.requestPermission();
-        if (perm !== 'granted') { toast('Notifications were not allowed.', true); paint(); return; }
-        await act(btn, async () => {
-          const s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(info.key) });
-          await api('/api/push/subscribe', { method: 'POST', body: s2.toJSON() });
-        }, 'Notifications are on');
-        paint();
-      } }, 'Turn on notifications'));
+      h('button', { class: 'btn primary', type: 'button', onclick: async (e) => { await enablePush(e.currentTarget); paint(); } }, 'Turn on notifications'));
   };
   paint().catch((e) => box.replaceChildren(h('p', { class: 'small', style: 'color:var(--bad);margin:0' }, e.message)));
   return box;
+}
+
+// Asks iOS / the browser for permission and saves this device. Must run from a tap.
+async function enablePush(btn) {
+  const info = await api('/api/push/key');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications were not allowed. You can turn them on later in Setup.', true); return false; }
+  const r = await act(btn, async () => {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(info.key) });
+    await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+    return true;
+  }, 'Notifications are on');
+  return Boolean(r);
+}
+
+// The soft ask: a pop-up a few seconds after you open the app, before the system prompt. "Not now" brings it back
+// after 7 days, 3 times at most. On iPhone in Safari it asks you to add the app to the Home Screen instead,
+// because notifications only work in the installed app.
+const ASK_KEY = 'coldstart.ask';
+const ASK_EVERY = 7 * 864e5;
+const ASK_MAX = 3;
+let askedThisSession = false;
+async function maybeAskForNotifications() {
+  if (askedThisSession || !state.authed) return;
+  let rec = {};
+  try { rec = JSON.parse(store.get(ASK_KEY) || '{}'); } catch { rec = {}; }
+  if ((rec.count || 0) >= ASK_MAX || Date.now() - (rec.last || 0) < ASK_EVERY) return;
+  const pushReady = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  let kind = null;
+  if (isIOS && !standalone) kind = 'install';
+  else if (pushReady && Notification.permission === 'default') {
+    const info = await api('/api/push/key').catch(() => null);
+    const sub = await navigator.serviceWorker.ready.then((r) => r.pushManager.getSubscription()).catch(() => null);
+    if (info?.configured && !sub) kind = 'push';
+  }
+  if (!kind) return;
+  askedThisSession = true;
+  await new Promise((r) => setTimeout(r, 4000));
+  if (!sheet.hidden || document.querySelector('.ask')) return; // don't cover something you're doing
+  const later = () => { store.set(ASK_KEY, JSON.stringify({ count: (rec.count || 0) + 1, last: Date.now() })); close(); };
+  const done = () => { store.set(ASK_KEY, JSON.stringify({ count: ASK_MAX, last: Date.now() })); close(); };
+  const el = h('div', { class: 'ask', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ask-title' });
+  const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 250); };
+  const bell = h('span', { class: 'ask-ic', 'aria-hidden': 'true' });
+  bell.innerHTML = kind === 'push'
+    ? '<svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9M10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v8h14v-8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  const card = kind === 'push'
+    ? [bell, h('h2', { id: 'ask-title' }, 'Know when a founder replies'),
+       h('p', {}, 'Cold Start can notify you about replies, the best time to DM each founder, your daily leads, and anything that needs you.'),
+       h('div', { class: 'ask-actions' },
+         h('button', { class: 'btn primary big block', type: 'button', onclick: async (e) => { if (await enablePush(e.currentTarget)) done(); else later(); } }, 'Turn on notifications'),
+         h('button', { class: 'btn ghost block', type: 'button', onclick: later }, 'Not now'))]
+    : [bell, h('h2', { id: 'ask-title' }, 'Add Cold Start to your Home Screen'),
+       h('p', {}, 'It opens full screen like an app, and it can send you notifications when a founder replies.'),
+       h('ol', { class: 'ask-steps' },
+         h('li', {}, 'Tap the ', h('b', {}, 'Share'), ' button in Safari.'),
+         h('li', {}, 'Choose ', h('b', {}, 'Add to Home Screen'), ', then ', h('b', {}, 'Add'), '.'),
+         h('li', {}, 'Open Cold Start from your Home Screen and sign in.')),
+       h('div', { class: 'ask-actions' },
+         h('button', { class: 'btn primary big block', type: 'button', onclick: later }, 'Got it'))];
+  el.append(h('div', { class: 'ask-backdrop', onclick: later }), h('div', { class: 'ask-card' }, card));
+  document.body.append(el);
+  el.querySelector('.ask-card button')?.focus();
 }
 
 // ---------- install prompt ----------
@@ -956,6 +1013,7 @@ async function route() {
     if (state.authed) mount(h('div', { class: 'panel empty' }, h('h2', {}, 'Could not load this page'), h('p', {}, e.message), h('button', { class: 'btn', onclick: route }, 'Try again')));
   }
   if (tab !== 'today' && state.authed) updateBadgesSoon();
+  maybeAskForNotifications().catch(() => {});
 }
 window.addEventListener('hashchange', route);
 document.getElementById('refresh').addEventListener('click', async (e) => {

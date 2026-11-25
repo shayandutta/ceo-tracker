@@ -16,6 +16,7 @@ export const DEFAULTS = {
   notify_daily: true, // after each lead search
   notify_problems: true, // Gmail sign-in, failed sends, bounces, no lead search for 30h
   notify_nudge: true, // strong picks waiting too long, once a day at 10 AM my time
+  notify_setup: true, // steps still missing, every 3 days at 11 AM my time
   nudge_days: 2,
   nudge_min_score: 70,
   my_timezone: 'Asia/Kolkata',

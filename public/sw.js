@@ -1,5 +1,5 @@
 // Service worker: caches the app shell so it opens instantly and offline. API calls always go to the network.
-const CACHE = 'coldstart-v8';
+const CACHE = 'coldstart-v9';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/tz.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/fonts/inter-tight-latin-wght-normal.woff2', '/fonts/outfit-latin-wght-normal.woff2', '/fonts/jetbrains-mono-latin-wght-normal.woff2'];
 
 self.addEventListener('install', (e) => {

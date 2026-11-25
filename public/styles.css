@@ -555,3 +555,21 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--g
 }
 .push-box { display: grid; gap: 12px; padding: 16px; border-radius: 16px; background: var(--green-soft); }
 .push-state { margin: 0; font-size: 14.5px; }
+
+/* ================= the soft ask (notifications / add to Home Screen) ================= */
+.ask { position: fixed; inset: 0; z-index: 70; display: grid; align-items: end; justify-items: center; }
+.ask-backdrop { position: absolute; inset: 0; background: rgb(22 25 26 / 0.42); animation: fade .25s ease; }
+.ask-card {
+  position: relative; width: min(440px, 100%); margin: 0 0 max(16px, env(safe-area-inset-bottom, 0px)); padding: 28px 24px 20px;
+  background: var(--card); border-radius: 28px; display: grid; gap: 12px; justify-items: center; text-align: center;
+  box-shadow: 0 30px 70px -30px rgb(0 0 0 / 0.5); animation: sheet-up .4s var(--ease);
+}
+.ask.out .ask-card { transform: translateY(40px); opacity: 0; transition: transform .25s ease, opacity .25s ease; }
+.ask.out .ask-backdrop { opacity: 0; transition: opacity .25s ease; }
+.ask-ic { width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; background: var(--green); color: #fff; box-shadow: 0 14px 30px -14px rgb(42 115 84 / 0.8); }
+.ask-ic svg { width: 30px; height: 30px; }
+.ask-card h2 { font-size: 24px; margin-top: 4px; }
+.ask-card p { margin: 0; color: var(--muted); max-width: 34ch; }
+.ask-steps { margin: 4px 0 0; padding: 14px 16px 14px 34px; text-align: left; background: var(--page); border-radius: 16px; display: grid; gap: 6px; width: 100%; }
+.ask-actions { display: grid; gap: 4px; width: 100%; margin-top: 8px; }
+@media (min-width: 900px) { .ask { align-items: center; } .ask-card { margin: 0; } }
