@@ -437,7 +437,7 @@ const STATE_COPY = {
   outside_window: ['Waiting for the sending window', 'paused', (s) => `It's ${s.window.local_time} ${s.window.weekday} in ${tzShort(s.window.timezone)}. Sending runs ${pad(s.window.start)}:00–${pad(s.window.end)}:00.`],
   cap_reached: ['Done for today', 'paused', (s) => `You hit today's limit of ${s.daily_cap}. Sending resumes tomorrow.`],
   paused: ['Paused', 'paused', () => 'Nothing will be sent until you resume.'],
-  no_gmail: ['Gmail not connected', 'off', () => 'Add the Gmail secrets to the Worker (see the README), then come back.'],
+  no_gmail: ['Gmail not connected', 'off', () => 'Connect the Gmail you send from. It takes one tap in Setup.'],
   no_profile: ['Finish your profile', 'off', (s) => `Add ${s.missing_profile.join(', ')} in Setup. Nothing is sent until then.`],
 };
 const pad = (n) => String(n).padStart(2, '0');
@@ -476,7 +476,7 @@ async function renderToday() {
       h('div', { class: 'status-line' }, h('span', { class: `status-dot ${dot}` }), h('span', { class: 'status-title' }, title),
         h('span', { class: 'spacer' }),
         s.state === 'no_profile' ? h('a', { class: 'btn primary', href: '#setup' }, 'Finish setup')
-          : s.state !== 'no_gmail' ? toggle : h('a', { class: 'btn', href: '#setup' }, 'Open setup')),
+          : s.state !== 'no_gmail' ? toggle : h('a', { class: 'btn', href: '#setup', onclick: () => { state.setupTab = 0; } }, 'Connect Gmail')),
       h('p', { class: 'sub', style: 'margin:0' }, desc(s)),
       h('div', { class: 'stack', style: 'gap:6px' },
         h('div', { class: 'row small' }, h('span', { class: 'num' }, `${s.sent_today} / ${s.daily_cap}`), h('span', { class: 'muted' }, 'emails sent today'),
@@ -688,7 +688,7 @@ async function openThread(it) {
 }
 
 // ---------- Setup ----------
-const VAR_LIST = ['first_name', 'company', 'one_liner', 'role_hint', 'my_name', 'my_role', 'years_experience', 'my_stack', 'my_highlight', 'resume_link', 'github', 'linkedin', 'portfolio'];
+const VAR_LIST = ['first_name', 'company', 'one_liner', 'role_hint', 'my_name', 'a_role', 'my_role', 'years_experience', 'my_stack', 'my_highlight', 'resume_link', 'github', 'linkedin', 'portfolio'];
 
 async function renderSetup() {
   mount(h('div', { class: 'skeleton' }));
@@ -728,6 +728,10 @@ async function renderSetup() {
   };
 
   form.append(
+    h('section', { class: 'panel stack' },
+      h('h2', { class: 'section-title' }, 'Gmail'),
+      gmailControls()),
+
     h('section', { class: 'panel stack' },
       h('h2', { class: 'section-title' }, 'About you'),
       h('p', { class: 'sub', style: 'margin:0' }, 'These fill the email. Lines with an empty link are left out.'),
@@ -838,6 +842,33 @@ async function renderSetup() {
   tabs.append(...names.map((n, i) => h('button', { type: 'button', role: 'tab', onclick: () => show(i) }, n)));
   show(active);
   mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Your profile, email templates and limits'), h('h1', {}, 'Setup'))), tabs, form);
+}
+
+// ---------- Gmail ----------
+// Connect / reconnect / disconnect the Gmail that sends and receives. One tap: Google's consent screen.
+function gmailControls() {
+  const box = h('div', { class: 'push-box' }, h('p', { class: 'small muted', style: 'margin:0' }, 'Checking Gmail…'));
+  const connect = (label) => h('a', { class: 'btn google', href: '/auth/gmail' }, h('span', { 'aria-hidden': 'true', class: 'g-ic' }), label);
+  const paint = async () => {
+    const g = await api('/api/gmail');
+    const say = (text, ...buttons) => box.replaceChildren(h('p', { class: 'push-state' }, text), buttons.length ? h('div', { class: 'row' }, buttons) : null);
+    if (g.status === 'revoked') return say(`Gmail stopped working for ${g.email}: the permission was removed or expired. Connect it again.`, connect('Reconnect Gmail'));
+    if (g.connected) {
+      return say(`Sending from ${g.email}${g.source === 'secrets' ? ' (set up with server secrets)' : ''}. Replies show up in your Inbox.`,
+        h('button', { class: 'btn', type: 'button', onclick: (e) => act(e.currentTarget, () => api('/api/test-email', { method: 'POST' }), (r) => `Test email sent to ${r.to}`) }, 'Email me a test'),
+        g.source === 'app' ? connect('Use another Gmail') : null,
+        g.source === 'app' ? h('button', { class: 'btn ghost', type: 'button', onclick: async (e) => { await act(e.currentTarget, () => api('/api/gmail/disconnect', { method: 'POST' }), 'Gmail disconnected'); paint(); } }, 'Disconnect') : null);
+    }
+    if (!g.can_connect) return say('Gmail connection is not set up on the server yet.');
+    return say('Connect the Gmail you want to send from. Cold Start sends your approved emails and reads the replies to them. Google will show a warning that the app is not verified yet: choose Advanced, then Go to Cold Start.', connect('Connect Gmail'));
+  };
+  paint().catch((e) => box.replaceChildren(h('p', { class: 'small', style: 'color:var(--bad);margin:0' }, e.message)));
+  // Back from Google: say what happened, then clean the URL.
+  const q = new URLSearchParams(location.search);
+  if (q.get('gmail')) toast(`Gmail connected: ${q.get('gmail')}`);
+  if (q.get('gmail_error')) toast(q.get('gmail_error'), true);
+  if (q.get('gmail') || q.get('gmail_error')) history.replaceState(null, '', '/#setup');
+  return box;
 }
 
 // ---------- push notifications ----------

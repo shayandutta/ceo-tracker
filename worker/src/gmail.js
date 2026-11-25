@@ -2,15 +2,25 @@
 
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
+import { unseal, markGmailRevoked } from './gmail-connect.js';
+
+// Connected in the app (env._gmailRow, see withGmail) or the older secrets setup.
 export function gmailConfigured(env) {
+  if (env._gmailRow && env.FROM_EMAIL) return true;
   return Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REFRESH_TOKEN && env.FROM_EMAIL);
 }
 
 export async function getAccessToken(env) {
+  const fromApp = Boolean(env._gmailRow);
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
+    body: new URLSearchParams(fromApp ? {
+      client_id: String(env.GOOGLE_WEB_CLIENT_ID).trim(),
+      client_secret: String(env.GOOGLE_WEB_CLIENT_SECRET).trim(),
+      refresh_token: await unseal(env, env._gmailRow.refresh_enc),
+      grant_type: 'refresh_token',
+    } : {
       client_id: env.GOOGLE_CLIENT_ID,
       client_secret: env.GOOGLE_CLIENT_SECRET,
       refresh_token: env.GOOGLE_REFRESH_TOKEN,
@@ -19,7 +29,10 @@ export async function getAccessToken(env) {
   });
   const data = await res.json();
   if (!res.ok || !data.access_token) {
-    throw new Error(`Gmail sign-in failed (${data.error || res.status}). Run "npm run gmail:auth" again and update GOOGLE_REFRESH_TOKEN.`);
+    if (fromApp && data.error === 'invalid_grant') await markGmailRevoked(env);
+    throw new Error(fromApp
+      ? `Gmail sign-in failed (${data.error || res.status}). Reconnect Gmail in Setup.`
+      : `Gmail sign-in failed (${data.error || res.status}). Run "npm run gmail:auth" again and update GOOGLE_REFRESH_TOKEN.`);
   }
   return data.access_token;
 }

@@ -110,7 +110,7 @@ export async function notifyTick(env, s) {
   const dayIndex = Math.floor(Date.parse(`${mine.date}T00:00:00Z`) / 864e5);
   if (s.notify_setup && mine.hour === 11 && dayIndex % 3 === 0) {
     const todo = [];
-    if (!gmailConfigured(env)) todo.push('connect Gmail (sending and the Inbox are off)');
+    if (!gmailConfigured(env)) todo.push('connect Gmail in Setup (one tap; sending and the Inbox are off until then)');
     const ran = await db.prepare("SELECT COUNT(*) AS n FROM runs WHERE kind = 'fetch' AND started_at >= ?1").bind(new Date(Date.now() - 2 * 864e5).toISOString()).first();
     if (!ran?.n) todo.push('turn on the daily lead search (GitHub Actions secrets)');
     const missing = missingProfile(s);

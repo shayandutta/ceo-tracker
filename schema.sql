@@ -82,6 +82,17 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+-- Gmail connected from the app. refresh_enc = AES-GCM(refresh token) with the TOKEN_ENC_KEY secret.
+CREATE TABLE IF NOT EXISTS gmail_accounts (
+  email        TEXT PRIMARY KEY,
+  name         TEXT,
+  refresh_enc  TEXT NOT NULL,
+  scopes       TEXT,
+  owner_email  TEXT,
+  status       TEXT NOT NULL DEFAULT 'ok',   -- ok | revoked
+  connected_at TEXT NOT NULL
+);
+
 -- Google sign-in sessions. id is a SHA-256 of the cookie value, never the value itself.
 CREATE TABLE IF NOT EXISTS sessions (
   id          TEXT PRIMARY KEY,

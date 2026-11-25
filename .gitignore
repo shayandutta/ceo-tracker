@@ -4,3 +4,6 @@ node_modules/
 .wrangler/
 fetcher/.cache/
 fetcher/.out/
+
+# Your resume: deployed with the site (public link for emails), never committed
+public/resume/

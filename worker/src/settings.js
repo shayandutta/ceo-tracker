@@ -60,7 +60,7 @@ export const DEFAULTS = {
 
 I came across {company} and really like what you're building: {one_liner}.{role_hint}
 
-I'm a {my_role} with {years_experience} of experience, mostly working with {my_stack}. {my_highlight}
+I'm {a_role} with {years_experience} of experience, mostly working with {my_stack}. {my_highlight}
 
 Do you have an opening on the team, now or in the next few months? I'm happy to do a take-home or a short paid trial so you can see how I work.
 
@@ -74,10 +74,10 @@ Thanks,
 If this isn't relevant, just reply "no" and I won't email again.`,
   // LinkedIn templates: shown ready to copy on every founder until a tailored draft replaces them.
   // The connection note is cut to LinkedIn's 200-character limit (the {li_topic} part goes first).
-  li_note: "Hi {first_name}, love what {company} is building{li_topic}. I'm a {my_role}{li_role}. Would love to connect!",
+  li_note: "Hi {first_name}, love what {company} is building{li_topic}. I'm {a_role}{li_role}. Would love to connect!",
   li_message: `Thanks for connecting, {first_name}!
 
-I'm a {my_role} with {years_experience} of experience{stack_phrase}. {my_highlight}
+I'm {a_role} with {years_experience} of experience{stack_phrase}. {my_highlight}
 
 Would {company} have room for one more engineer? I'm happy to start with a short paid trial.
 
@@ -171,6 +171,8 @@ export function templateVars(settings, company, contact) {
     li_topic: shortTopic(company?.one_liner),
     my_name: settings.my_name,
     my_role: settings.my_role,
+    // "an AI engineer", "a software engineer"
+    a_role: settings.my_role ? `${/^[aeiou]/i.test(settings.my_role.trim()) ? 'an' : 'a'} ${settings.my_role.trim()}` : '',
     my_stack: settings.my_stack,
     my_highlight: settings.my_highlight,
     years_experience: settings.years_experience,

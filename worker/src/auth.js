@@ -9,6 +9,8 @@
 // is <your url>/auth/callback) and ALLOWED_EMAILS (comma separated). APP_TOKEN keeps working as a Bearer key for
 // Claude Code's MCP server and as a fallback sign-in.
 
+import { GMAIL_SCOPES, finishGmailConnect } from './gmail-connect.js';
+
 export const SESSION_COOKIE = 'cs_session';
 const STATE_COOKIE = 'cs_oauth_state';
 const SESSION_DAYS = 30;
@@ -37,7 +39,8 @@ const redirect = (to, cookies = []) => {
   for (const c of cookies) h.append('Set-Cookie', c);
   return new Response(null, { status: 302, headers: h });
 };
-const allowed = (env) => String(env.ALLOWED_EMAILS || '').toLowerCase().split(/[,\s]+/).filter(Boolean);
+// Tolerant of how the value was pasted: quotes, <angle brackets>, "Name <a@b>", commas, semicolons or spaces.
+const allowed = (env) => (String(env.ALLOWED_EMAILS || '').toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || []);
 export const googleConfigured = (env) => Boolean(env.GOOGLE_WEB_CLIENT_ID && env.GOOGLE_WEB_CLIENT_SECRET && allowed(env).length);
 
 // The session behind this request, or null. Expired sessions are removed when seen.
@@ -63,7 +66,7 @@ export async function authRoute(req, env, url) {
     if (!googleConfigured(env)) return back('Google sign-in is not set up on the server yet. Use your access key.');
     const state = randomToken(18);
     const q = new URLSearchParams({
-      client_id: env.GOOGLE_WEB_CLIENT_ID,
+      client_id: String(env.GOOGLE_WEB_CLIENT_ID).trim(),
       redirect_uri: `${url.origin}/auth/callback`,
       response_type: 'code',
       scope: 'openid email profile',
@@ -73,8 +76,28 @@ export async function authRoute(req, env, url) {
     return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${q}`, [cookie(url, STATE_COOKIE, state, 600)]);
   }
 
+  // Connect Gmail: same client and callback; a "g." state marks it. Needs a signed-in session.
+  if (p === '/auth/gmail' && req.method === 'GET') {
+    const gback = (msg) => redirect(`/?gmail_error=${encodeURIComponent(msg)}#setup`);
+    if (!(await sessionFor(req, env))) return gback('Sign in with Google first, then connect Gmail.');
+    if (!env.TOKEN_ENC_KEY) return gback('The server is missing TOKEN_ENC_KEY.');
+    const state = `g.${randomToken(18)}`;
+    const q = new URLSearchParams({
+      client_id: String(env.GOOGLE_WEB_CLIENT_ID).trim(),
+      redirect_uri: `${url.origin}/auth/callback`,
+      response_type: 'code',
+      scope: ['openid', 'email', 'profile', ...GMAIL_SCOPES].join(' '),
+      access_type: 'offline',
+      prompt: 'consent',
+      include_granted_scopes: 'true',
+      state,
+    });
+    return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${q}`, [cookie(url, STATE_COOKIE, state, 600)]);
+  }
+
   if (p === '/auth/callback' && req.method === 'GET') {
-    if (url.searchParams.get('error')) return back('Google sign-in was cancelled.');
+    const isGmail = String(url.searchParams.get('state') || '').startsWith('g.');
+    if (url.searchParams.get('error')) return isGmail ? redirect('/?gmail_error=Gmail%20connection%20was%20cancelled.#setup', [cookie(url, STATE_COOKIE, '', 0)]) : back('Google sign-in was cancelled.');
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
     if (!state || !code || state !== readCookie(req, STATE_COOKIE)) return back('That sign-in link expired. Try again.');
@@ -82,11 +105,29 @@ export async function authRoute(req, env, url) {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        code, client_id: env.GOOGLE_WEB_CLIENT_ID, client_secret: env.GOOGLE_WEB_CLIENT_SECRET,
+        code, client_id: String(env.GOOGLE_WEB_CLIENT_ID).trim(), client_secret: env.GOOGLE_WEB_CLIENT_SECRET,
         redirect_uri: `${url.origin}/auth/callback`, grant_type: 'authorization_code',
       }),
     }).then((r) => r.json()).catch(() => ({}));
-    if (!tok.access_token) return back('Google did not accept the sign-in. Try again.');
+    if (!tok.access_token) {
+      // Google's reason, never a secret: invalid_client = wrong or disabled client secret / ID mismatch,
+      // redirect_uri_mismatch = the callback URL isn't on the OAuth client, invalid_grant = the code expired or was reused.
+      const why = String(tok.error || 'no_token').replace(/[^a-z_]/gi, '').slice(0, 40);
+      console.log(`google token exchange failed: ${why} ${String(tok.error_description || '').slice(0, 160)}`);
+      const hint = {
+        invalid_client: 'the client secret on the server does not match the Google OAuth client. Set GOOGLE_WEB_CLIENT_SECRET to that client\'s current secret.',
+        unauthorized_client: 'this OAuth client is not allowed to sign in here. Check it is a Web application client.',
+        redirect_uri_mismatch: `add ${url.origin}/auth/callback to the client's Authorized redirect URIs.`,
+        invalid_grant: 'the sign-in code expired. Try again.',
+      }[why] || 'try again.';
+      return back(`Google did not accept the sign-in (${why}): ${hint}`);
+    }
+    if (isGmail) {
+      const s = await sessionFor(req, env);
+      if (!s) return redirect('/?gmail_error=Sign%20in%20again%2C%20then%20connect%20Gmail.#setup', [cookie(url, STATE_COOKIE, '', 0)]);
+      const r = await finishGmailConnect(env, tok, s.email);
+      return redirect(r.error ? `/?gmail_error=${encodeURIComponent(r.error)}#setup` : `/?gmail=${encodeURIComponent(r.email)}#setup`, [cookie(url, STATE_COOKIE, '', 0)]);
+    }
     const me = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${tok.access_token}` } })
       .then((r) => r.json()).catch(() => ({}));
     const email = String(me.email || '').toLowerCase();

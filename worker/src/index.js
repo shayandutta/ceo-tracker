@@ -2,6 +2,7 @@ import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile
 import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets, getThread } from './gmail.js';
 import { startOfDayUtc, windowState } from './time.js';
 import { authRoute, sessionFor, googleConfigured } from './auth.js';
+import { withGmail, gmailStatus, disconnectGmail } from './gmail-connect.js';
 import { pushAll, pushConfigured } from './push.js';
 import { notifyReply, notifyProblem, notifyDaily, notifyTick, unreadReplies } from './notify.js';
 
@@ -28,8 +29,9 @@ function safeEq(a, b) {
 const bearer = (req) => (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env0) {
     const url = new URL(req.url);
+    const env = url.pathname.startsWith('/api/') ? await withGmail(env0) : env0;
     if (url.pathname.startsWith('/auth/')) {
       try { return (await authRoute(req, env, url)) || json({ error: 'Not found' }, 404); } catch (e) { return json({ error: e.message || String(e) }, 500); }
     }
@@ -40,13 +42,14 @@ export default {
       return json({ error: e.message || String(e) }, 500);
     }
   },
-  async scheduled(event, env, ctx) {
+  async scheduled(event, env0, ctx) {
+    const env = await withGmail(env0);
     const fail = (kind) => async (e) => {
       await logRun(env, kind, { error: e.message });
       // Gmail sign-in and other errors that stop sending reach the phone once a day.
       const s = await loadSettings(env.DB);
       const day = new Date().toISOString().slice(0, 10);
-      if (/Gmail sign-in failed/.test(e.message)) await notifyProblem(env, s, `gmail-auth:${day}`, 'Gmail sign-in stopped working', 'Nothing can be sent or checked until you run "npm run gmail:auth" again and update GOOGLE_REFRESH_TOKEN.', '/#setup');
+      if (/Gmail sign-in failed/.test(e.message)) await notifyProblem(env, s, `gmail-auth:${day}`, 'Gmail sign-in stopped working', e.message.includes('Reconnect Gmail') ? 'Nothing can be sent or checked. Open Setup and tap Connect Gmail again.' : 'Nothing can be sent or checked until you run "npm run gmail:auth" again and update GOOGLE_REFRESH_TOKEN.', '/#setup');
       else await notifyProblem(env, s, `${kind}-error:${day}`, kind === 'send' ? 'Sending stopped with an error' : 'Checking replies failed', e.message.slice(0, 160), '/#today');
     };
     if (event.cron === SEND_CRON) {
@@ -103,6 +106,8 @@ async function route(req, env, url) {
   const tm = p.match(/^\/api\/threads\/(\d+)(\/reply)?$/);
   if (tm && !tm[2] && m === 'GET') return json(await readThread(env, Number(tm[1])));
   if (tm && tm[2] && m === 'POST') return json(await replyThread(env, Number(tm[1]), await body()));
+  if (p === '/api/gmail' && m === 'GET') return json(await gmailStatus(env));
+  if (p === '/api/gmail/disconnect' && m === 'POST') return json(await disconnectGmail(env));
   if (p === '/api/push/key' && m === 'GET') return json({ key: env.VAPID_PUBLIC_KEY || null, configured: pushConfigured(env), devices: (await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').first())?.n || 0 });
   if (p === '/api/push/subscribe' && m === 'POST') return json(await pushSubscribe(env, req, await body()));
   if (p === '/api/push/unsubscribe' && m === 'POST') { const b = await body(); await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?1').bind(String(b.endpoint || '')).run(); return json({ ok: true }); }
