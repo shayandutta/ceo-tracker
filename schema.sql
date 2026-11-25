@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS companies (
   domain        TEXT,
   website       TEXT,
   one_liner     TEXT,
+  about         TEXT,                        -- longer description from the sources, for tailored drafts
   team_size     INTEGER,
   stage         TEXT,
   batch         TEXT,
@@ -19,10 +20,13 @@ CREATE TABLE IF NOT EXISTS companies (
   salary_max    INTEGER,
   score         REAL NOT NULL DEFAULT 0,
   score_reasons TEXT,                        -- JSON array of short strings
+  prefs         TEXT,                        -- JSON {india, small, size_unknown, big, short_process, long_process}
+  pick          INTEGER NOT NULL DEFAULT 0,  -- 1 = matches all your preferences ("My picks" filter)
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_companies_score ON companies(score DESC);
+CREATE INDEX IF NOT EXISTS idx_companies_pick ON companies(pick, score DESC);
 
 CREATE TABLE IF NOT EXISTS contacts (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -30,10 +34,14 @@ CREATE TABLE IF NOT EXISTS contacts (
   name             TEXT,
   first_name       TEXT,
   title            TEXT,
-  email            TEXT NOT NULL UNIQUE,
+  email            TEXT UNIQUE,              -- NULL for founders we only know on LinkedIn
   email_source     TEXT,                     -- posted | apollo | hunter | pattern
   email_confidence INTEGER NOT NULL DEFAULT 0,  -- 0-100
   linkedin         TEXT,
+  li_note          TEXT,                     -- drafted connection note (<= 200 chars)
+  li_message       TEXT,                     -- drafted message for after they accept
+  li_status        TEXT,                     -- NULL | requested | connected | messaged
+  li_updated_at    TEXT,
   created_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_contacts_company ON contacts(company_id);
@@ -46,6 +54,8 @@ CREATE TABLE IF NOT EXISTS outreach (
   status           TEXT NOT NULL,            -- queued | approved | skipped | sent | followed_up | replied | bounced | failed | suppressed
   subject          TEXT,                     -- custom override, else template
   body             TEXT,                     -- custom override, else template
+  drafted_at       TEXT,                     -- set when a tailored draft was saved (Claude Code via MCP)
+  draft_angle      TEXT,                     -- one line: why this company, which of your projects fits
   gmail_thread_id  TEXT,
   gmail_message_id TEXT,                     -- RFC Message-ID header, for threading the follow-up
   sent_at          TEXT,

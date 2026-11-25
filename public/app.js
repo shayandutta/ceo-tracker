@@ -7,7 +7,7 @@ const store = {
   del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
 
-const state = { token: store.get(TOKEN_KEY), summary: null, settings: null, leadsFilter: '', leadsQuery: '', minScore: null };
+const state = { token: store.get(TOKEN_KEY), summary: null, settings: null, leadsFilter: '', leadsQuery: '', minScore: null, picks: store.get('picks') === '1' };
 const view = document.getElementById('view');
 
 // ---------- element builder ----------
@@ -93,14 +93,21 @@ function leadCard(item, { onDone, inSheet } = {}) {
   const card = h('article', { class: 'lead' });
   const firstLetter = (p?.first_name || p?.email || '?')[0].toUpperCase();
 
+  const pf = c.prefs || {};
   const chips = h('div', { class: 'chips' },
+    c.pick && h('span', { class: 'chip pick' }, 'My pick'),
+    o?.drafted_at && h('span', { class: 'chip pick' }, '✎ Tailored'),
+    pf.india && h('span', { class: 'chip good' }, 'Open to India'),
+    pf.short_process && h('span', { class: 'chip good' }, `Short hiring: ${pf.short_process}`),
+    pf.long_process && h('span', { class: 'chip bad' }, `Long interviews: ${pf.long_process}`),
+    pf.big && h('span', { class: 'chip bad' }, `Big company: ${pf.big}`),
     c.team_size ? h('span', { class: 'chip' }, h('b', {}, c.team_size), ' people') : h('span', { class: 'chip' }, 'Team size unknown'),
     pay(c) && h('span', { class: 'chip pay' }, pay(c)),
     c.batch && h('span', { class: 'chip' }, `YC ${c.batch}`),
     c.location && h('span', { class: 'chip' }, c.location.length > 34 ? c.location.slice(0, 32) + '…' : c.location),
   );
 
-  const reasons = h('ul', { class: 'why' }, (c.score_reasons || []).map((r) => h('li', { class: /only senior|unknown/.test(r) ? 'neg' : '' }, r)));
+  const reasons = h('ul', { class: 'why' }, (c.score_reasons || []).map((r) => h('li', { class: /only senior|unknown|not stated|long interview/.test(r) ? 'neg' : '' }, r)));
 
   const roles = (c.jobs || []).filter((j) => j.fit !== 'other').slice(0, 4);
   const rolesEl = roles.length ? h('div', { class: 'stack', style: 'gap:8px' },
@@ -149,7 +156,9 @@ function leadCard(item, { onDone, inSheet } = {}) {
         h('h2', { style: 'margin-top:8px' }, c.name),
         c.one_liner && h('p', { class: 'one' }, c.one_liner)),
       postmark(c.score)),
-    chips, reasons, rolesEl, contactEl, letterEl, links,
+    chips, reasons,
+    o?.draft_angle && h('p', { class: 'angle small' }, h('b', {}, 'Angle: '), o.draft_angle),
+    rolesEl, contactEl, letterEl, linkedinEl(item.people || []), links,
   );
 
   // Actions depend on status
@@ -174,6 +183,41 @@ function leadCard(item, { onDone, inSheet } = {}) {
   }
   return card;
 }
+// LinkedIn: open the profile, paste the drafted note, then mark where you are with each person.
+const LI_STEPS = [['requested', 'Request sent'], ['connected', 'Connected'], ['messaged', 'Messaged']];
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg); }
+  catch { toast('Copy failed. Long-press the text to copy it.', true); }
+}
+function linkedinEl(people) {
+  if (!people.length) return null;
+  return h('div', { class: 'stack li', style: 'gap:10px' },
+    h('div', { class: 'eyebrow' }, 'LinkedIn'),
+    people.map((p) => {
+      const pills = h('div', { class: 'filters li-steps', role: 'group', 'aria-label': `LinkedIn status for ${p.name || p.first_name}` });
+      const paint = (st) => pills.replaceChildren(...LI_STEPS.map(([v, label]) => h('button', {
+        'aria-pressed': String(st === v),
+        onclick: async () => {
+          const next = st === v ? null : v;
+          const r = await act(null, () => api(`/api/contacts/${p.id}/linkedin`, { method: 'POST', body: { status: next } }), next ? label : 'Cleared');
+          if (r) { p.li_status = next; paint(next); }
+        },
+      }, label)));
+      paint(p.li_status);
+      return h('div', { class: 'li-person stack', style: 'gap:6px' },
+        h('div', { class: 'row' },
+          h('div', { style: 'min-width:0;flex:1' }, h('b', {}, p.name || p.first_name), p.title ? h('span', { class: 'muted' }, ` · ${p.title}`) : null),
+          h('a', { class: 'btn', href: p.linkedin, target: '_blank', rel: 'noopener' }, 'Open profile')),
+        p.li_note
+          ? [h('p', { class: 'li-text small' }, p.li_note),
+             h('div', { class: 'row' },
+               h('button', { class: 'btn primary', onclick: () => copyText(p.li_note, 'Note copied. Paste it in "Add a note".') }, `Copy note (${p.li_note.length})`),
+               p.li_message && h('button', { class: 'btn', onclick: () => copyText(p.li_message, 'Message copied') }, 'Copy message for after they accept'))]
+          : h('p', { class: 'hint small muted', style: 'margin:0' }, 'No note drafted yet. Run /mcp__cold-start__draft_picks in Claude Code.'),
+        pills);
+    }));
+}
+
 const gmailLink = (id) => `https://mail.google.com/mail/u/0/#all/${id}`;
 function sourceLabel(u) {
   if (/ycombinator/.test(u)) return 'YC profile';
@@ -316,24 +360,30 @@ async function renderToday() {
 async function renderReview() {
   mount(h('div', { class: 'skeleton', style: 'height:420px' }));
   const minScore = state.minScore ?? (state.settings?.min_score ?? null);
-  const q = await api(`/api/queue${minScore !== null ? `?min_score=${minScore}` : ''}`);
+  const qs = new URLSearchParams();
+  if (minScore !== null) qs.set('min_score', String(minScore));
+  if (state.picks) qs.set('picks', '1');
+  if (state.tailored) qs.set('drafted', '1');
+  const q = await api(`/api/queue?${qs}`);
   state.minScore = q.min_score;
   const items = q.items;
 
   const head = h('div', { class: 'page-head' },
-    h('div', {}, h('div', { class: 'eyebrow' }, `${q.total} waiting · score ${q.min_score}+`), h('h1', {}, 'Review')),
+    h('div', {}, h('div', { class: 'eyebrow' }, `${q.total} waiting · ${q.picks ? 'my picks · ' : ''}score ${q.min_score}+`), h('h1', {}, 'Review')),
     q.total > 0 && h('button', {
       class: 'btn',
-      onclick: (e) => act(e.currentTarget, () => api('/api/outreach/approve-all', { method: 'POST', body: { min_score: q.min_score } }), (r) => `Approved ${r.approved} emails`).then(renderReview),
+      onclick: (e) => act(e.currentTarget, () => api('/api/outreach/approve-all', { method: 'POST', body: { min_score: q.min_score, picks: q.picks } }), (r) => `Approved ${r.approved} emails`).then(renderReview),
     }, `Approve all ${q.total}`));
 
   const scoreFilter = h('div', { class: 'filters', role: 'group', 'aria-label': 'Minimum score' },
+    picksToggle(renderReview),
+    h('button', { class: 'picks', 'aria-pressed': String(Boolean(state.tailored)), onclick: () => { state.tailored = !state.tailored; renderReview(); } }, '✎ Tailored'),
     [0, 40, 55, 70, 85].map((n) => h('button', { 'aria-pressed': String(n === q.min_score), onclick: () => { state.minScore = n; renderReview(); } }, n === 0 ? 'All scores' : `${n}+`)));
 
   if (!items.length) {
     mount(head, scoreFilter, h('div', { class: 'panel empty' },
       h('h2', {}, 'All caught up'),
-      h('p', {}, q.min_score > 0 ? `No leads at score ${q.min_score}+ need review. Try a lower score, or wait for the next lead search.` : 'New leads arrive after each daily lead search.'),
+      h('p', {}, q.picks ? 'None of your picks need review. Turn off My picks to see every lead.' : q.min_score > 0 ? `No leads at score ${q.min_score}+ need review. Try a lower score, or wait for the next lead search.` : 'New leads arrive after each daily lead search.'),
       h('a', { class: 'btn', href: '#leads' }, 'Browse all leads')));
     return;
   }
@@ -364,6 +414,19 @@ async function renderReview() {
   show();
 }
 
+// "My picks": open to India, small team, no long interview process. A filter only; other leads stay.
+function picksToggle(onChange) {
+  return h('button', {
+    class: 'picks', 'aria-pressed': String(state.picks), title: 'Open to India, small team, no long interview process',
+    onclick: (e) => {
+      state.picks = !state.picks;
+      store.set('picks', state.picks ? '1' : '0');
+      e.currentTarget.setAttribute('aria-pressed', String(state.picks));
+      onChange();
+    },
+  }, '★ My picks');
+}
+
 async function renderLeads() {
   const filters = [['', 'All'], ['queued', 'Needs review'], ['approved', 'Approved'], ['sent', 'Sent'], ['followed_up', 'Followed up'], ['replied', 'Replied'], ['skipped', 'Skipped'], ['bounced', 'Bounced'], ['no_contact', 'No email']];
   const input = h('input', { type: 'search', id: 'lead-search', placeholder: 'Search startups', value: state.leadsQuery });
@@ -372,12 +435,14 @@ async function renderLeads() {
   const more = h('button', { class: 'btn block', hidden: true }, 'Load more');
 
   const load = async (append) => {
-    const qs = new URLSearchParams({ q: state.leadsQuery, status: state.leadsFilter, offset: String(offset) });
+    const qs = new URLSearchParams({ q: state.leadsQuery, status: state.leadsFilter, offset: String(offset), picks: state.picks ? '1' : '0' });
     const r = await api(`/api/leads?${qs}`);
     const rows = r.items.map((it) => h('button', { class: 'list-item', onclick: () => openSheet(it, () => load(false)) },
       postmark(it.company.score, true),
       h('div', { style: 'min-width:0' },
-        h('div', { class: 'n' }, it.company.name),
+        h('div', { class: 'n' }, it.company.name, it.company.pick ? h('span', { class: 'pick-dot', title: 'My pick' }, ' ★') : null,
+          it.outreach?.drafted_at ? h('span', { class: 'pick-dot', title: 'Tailored draft' }, ' ✎') : null,
+          it.people?.length ? h('span', { class: 'muted small', title: 'Founders on LinkedIn' }, ` · in ${it.people.length}`) : null),
         h('div', { class: 'm' }, [it.company.team_size ? `${it.company.team_size} people` : null, pay(it.company), it.company.one_liner].filter(Boolean).join(' · '))),
       statusPill(it.outreach?.status)));
     if (append) listEl.append(...rows); else listEl.replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' }, h('p', {}, 'No startups match. Try another filter.'))]));
@@ -388,14 +453,15 @@ async function renderLeads() {
   input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { state.leadsQuery = input.value.trim(); offset = 0; load(false); }, 300); });
 
   const filterBar = h('div', { class: 'filters', role: 'group', 'aria-label': 'Status' },
+    picksToggle(() => { offset = 0; load(false); }),
     filters.map(([v, label]) => h('button', { 'aria-pressed': String(state.leadsFilter === v), onclick: (e) => {
       state.leadsFilter = v; offset = 0;
-      filterBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+      filterBar.querySelectorAll('button:not(.picks)').forEach((b) => b.setAttribute('aria-pressed', 'false'));
       e.currentTarget.setAttribute('aria-pressed', 'true');
       load(false);
     } }, label)));
 
-  mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Best match first'), h('h1', {}, 'Leads'))),
+  mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, state.picks ? 'My picks · best match first' : 'Best match first'), h('h1', {}, 'Leads'))),
     h('div', { class: 'search' }, input), filterBar, listEl, more);
   await load(false);
 }
@@ -467,6 +533,7 @@ async function renderSetup() {
       text('my_role', 'How you describe yourself', 'For example "full-stack engineer"'),
       text('my_stack', 'Main stack', 'For example "TypeScript, React, Python and LLM APIs"'),
       area('my_highlight', 'One proof point', 'One or two sentences: something you built or shipped, with a number if you can.'),
+      area('my_projects', 'My projects', 'One per line: name — what it does — stack — link. Tailored drafts pick the 1–2 that fit each company. Only what is here gets mentioned.', true),
       text('resume_link', 'Resume link', 'A public Google Drive or Notion link', 'url'),
       h('div', { class: 'grid-2' }, text('github', 'GitHub', null, 'url'), text('linkedin', 'LinkedIn', null, 'url')),
       text('portfolio', 'Portfolio or personal site', null, 'url')),
@@ -490,6 +557,7 @@ async function renderSetup() {
       text('timezone', 'Sending time zone', 'Use the founders\' time zone, for example America/New_York or Asia/Kolkata'),
       h('div', { class: 'grid-2' }, num('window_start', 'Start hour', null, { min: 0, max: 23 }), num('window_end', 'End hour', null, { min: 1, max: 24 })),
       toggle('weekdays_only', 'Weekdays only'),
+      toggle('send_only_drafted', 'Send only tailored emails', 'Emails without a tailored draft wait, even when approved. Draft them from Claude Code: /mcp__cold-start__draft_picks.'),
       num('min_email_confidence', 'Minimum email confidence', 'Guessed addresses are 45–60, Apollo and job-post emails 70–92', { min: 0, max: 100 })),
 
     h('section', { class: 'panel stack' },
@@ -501,6 +569,7 @@ async function renderSetup() {
       h('div', { class: 'grid-2' },
         num('min_salary_usd', 'Lowest pay you accept (USD/yr)', 'Roles posting less are dropped', { min: 0, step: 1000 }),
         num('max_team_size', 'Largest team size', null, { min: 2, max: 500 })),
+      num('pick_max_team', 'My picks: largest team size', 'My picks = clearly open to your country, a team this small or smaller, and no long interview process (3+ rounds, LeetCode, online tests). Nothing is dropped.', { min: 2, max: 500 }),
       area('keywords_extra', 'Extra keywords', 'One per line, for example "developer tools" or "fintech".'),
       h('div', { class: 'grid-2' }, num('apollo_monthly_credits', 'Apollo credits a month', null, { min: 0 }), num('hunter_monthly_credits', 'Hunter credits a month', null, { min: 0 }))),
 

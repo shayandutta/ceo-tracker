@@ -18,7 +18,11 @@ A company is kept only if all of these are true (each can be changed in Setup):
 2. **Remote, and open to your country.** "Remote (US)" or "SF / Remote" is dropped. Plain "Remote" is kept but marked *region not stated*.
 3. **It can pay.** There's a posted salary above your minimum, funding evidence (amount raised, stage, named investors, YC or Apollo data), or 8+ people on the team.
 
-Ranking after that: pay, remote-to-India fit, funding, roles open to 1–2 years, team size, then how reliable the email is. YC is only one funding signal among several.
+**My picks** (★ in Review and Leads) is a filter on top, nothing is dropped: clearly open to your country, a team of
+25 or fewer (or unknown with no sign of a big company), and no long interview process (3+ rounds, LeetCode,
+online tests, panel loops). Paid trials, take-homes and founder calls also rank higher.
+
+Ranking after that: pay, funding, roles open to 1–2 years, short work-based hiring, team size, then how reliable the email is. YC is only one funding signal among several.
 
 ## Lead sources
 
@@ -79,6 +83,20 @@ Push this folder to the private repo, then add repo secrets (Settings → Secret
 Open the workers.dev URL in Chrome → sign in with `APP_TOKEN` → **Setup**:
 fill your profile, and add your current employer's domain under *Never email* → menu → **Add to Home screen**.
 Then: *Email me a test* → review leads → **Resume sending**.
+
+## Tailored emails and LinkedIn notes (Claude Code, no API cost)
+Drafts are written by Claude Code on your Claude plan through a small MCP server (`mcp/server.js`, registered in
+`.mcp.json`). Nothing is sent by it.
+1. Fill **My projects** in Setup: one per line, `name — what it does — stack — link`.
+2. Put `WORKER_URL` and `APP_TOKEN` in `.env`.
+3. In Claude Code, in this folder: `/mcp__cold-start__draft_picks` (or "draft 10 of my picks").
+   For each lead Claude writes a company-specific email (it picks the 1–2 projects that fit) and, for up to 3
+   founders / CEO / CTO with a LinkedIn profile, a connection note (≤ 200 characters) and a message for after they
+   accept.
+4. In the app: **✎ Tailored** in Review shows the drafted emails; edit if needed, approve. Each card has a LinkedIn
+   block: *Open profile*, *Copy note*, *Copy message*, and Request sent / Connected / Messaged to track it.
+
+With *Send only tailored emails* on (default), approved emails without a tailored draft wait.
 
 ## Safety rails built in
 - Starts **paused**, and won't send until your name, stack and resume link are filled in.

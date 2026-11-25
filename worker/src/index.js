@@ -73,6 +73,12 @@ async function route(req, env, url) {
   if (p === '/api/outreach/approve-all' && m === 'POST') return json(await approveAll(env, await body()));
   const om = p.match(/^\/api\/outreach\/(\d+)$/);
   if (om && m === 'POST') return json(await outreachAction(env, Number(om[1]), await body()));
+  if (p === '/api/drafts/todo' && m === 'GET') return json(await draftsTodo(env, url));
+  const dm = p.match(/^\/api\/drafts\/(\d+)$/);
+  if (dm && m === 'GET') return json(await draftLead(env, Number(dm[1])));
+  if (dm && m === 'POST') return json(await saveDraft(env, Number(dm[1]), await body()));
+  const lm = p.match(/^\/api\/contacts\/(\d+)\/linkedin$/);
+  if (lm && m === 'POST') return json(await linkedinStatus(env, Number(lm[1]), await body()));
   if (p === '/api/run/send' && m === 'POST') return json(await sendTick(env, { manual: true }));
   if (p === '/api/run/replies' && m === 'POST') return json(await repliesTick(env));
   if (p === '/api/run/fetch' && m === 'POST') return json(await triggerFetch(env));
@@ -84,10 +90,11 @@ async function route(req, env, url) {
 
 const ROW_SELECT = `
 SELECT o.id AS outreach_id, o.status, o.subject AS o_subject, o.body AS o_body, o.sent_at, o.followup_at,
+       o.drafted_at, o.draft_angle,
        o.replied_at, o.reply_snippet, o.gmail_thread_id, o.gmail_message_id, o.error, o.updated_at AS o_updated,
        c.id AS company_id, c.key, c.name, c.domain, c.website, c.one_liner, c.team_size, c.stage, c.batch,
        c.location, c.tags, c.sources, c.source_urls, c.jobs, c.salary_min, c.salary_max, c.score, c.score_reasons,
-       c.created_at AS c_created,
+       c.prefs, c.pick, c.created_at AS c_created,
        p.id AS contact_id, p.name AS contact_name, p.first_name, p.title AS contact_title, p.email,
        p.email_source, p.email_confidence, p.linkedin
 FROM companies c
@@ -100,7 +107,8 @@ function shape(r, settings, withPreview) {
     team_size: r.team_size, stage: r.stage, batch: r.batch, location: r.location,
     tags: parse(r.tags, []), sources: parse(r.sources, []), source_urls: parse(r.source_urls, []),
     jobs: parse(r.jobs, []), salary_min: r.salary_min, salary_max: r.salary_max,
-    score: r.score, score_reasons: parse(r.score_reasons, []), created_at: r.c_created,
+    score: r.score, score_reasons: parse(r.score_reasons, []), prefs: parse(r.prefs, {}), pick: Boolean(r.pick),
+    created_at: r.c_created,
   };
   const contact = r.contact_id
     ? { id: r.contact_id, name: r.contact_name, first_name: r.first_name, title: r.contact_title, email: r.email,
@@ -109,7 +117,7 @@ function shape(r, settings, withPreview) {
   const outreach = r.outreach_id
     ? { id: r.outreach_id, status: r.status, sent_at: r.sent_at, followup_at: r.followup_at, replied_at: r.replied_at,
         reply_snippet: r.reply_snippet, thread_id: r.gmail_thread_id, error: r.error, updated_at: r.o_updated,
-        custom: Boolean(r.o_subject || r.o_body) }
+        custom: Boolean(r.o_subject || r.o_body), drafted_at: r.drafted_at, draft_angle: r.draft_angle }
     : null;
   let preview = null;
   if (withPreview && contact) {
@@ -157,7 +165,7 @@ async function ingestConfig(env) {
   for (const r of runs) { const st = parse(r.stats, {}); apollo += st.apollo_credits || 0; hunter += st.hunter_credits || 0; }
   return {
     max_team_size: s.max_team_size, target_locations: s.target_locations, needs_visa: s.needs_visa,
-    remote_only: s.remote_only, my_country: s.my_country, min_salary_usd: s.min_salary_usd, require_money_signal: s.require_money_signal,
+    pick_max_team: s.pick_max_team, remote_only: s.remote_only, my_country: s.my_country, min_salary_usd: s.min_salary_usd, require_money_signal: s.require_money_signal,
     keywords_extra: s.keywords_extra, exclude_domains: s.exclude_domains, exclude_companies: s.exclude_companies,
     apollo_credits_left: Math.max(0, s.apollo_monthly_credits - apollo),
     hunter_credits_left: Math.max(0, s.hunter_monthly_credits - hunter),
@@ -165,19 +173,20 @@ async function ingestConfig(env) {
 }
 
 async function knownKeys(env) {
-  const rows = (await env.DB.prepare('SELECT c.key FROM companies c WHERE EXISTS (SELECT 1 FROM contacts p WHERE p.company_id = c.id)').all()).results;
+  const rows = (await env.DB.prepare('SELECT c.key FROM companies c WHERE EXISTS (SELECT 1 FROM contacts p WHERE p.company_id = c.id AND p.email IS NOT NULL)').all()).results;
   return { keys: rows.map((r) => r.key) };
 }
 
 const UPSERT_COMPANY = `
-INSERT INTO companies (key, name, domain, website, one_liner, team_size, stage, batch, location, tags, sources,
-                       source_urls, jobs, salary_min, salary_max, score, score_reasons, created_at, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
+INSERT INTO companies (key, name, domain, website, one_liner, about, team_size, stage, batch, location, tags, sources,
+                       source_urls, jobs, salary_min, salary_max, score, score_reasons, prefs, pick, created_at, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?21, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19, ?20, ?18, ?18)
 ON CONFLICT(key) DO UPDATE SET
   name = excluded.name,
   domain = COALESCE(excluded.domain, companies.domain),
   website = COALESCE(excluded.website, companies.website),
   one_liner = COALESCE(excluded.one_liner, companies.one_liner),
+  about = COALESCE(excluded.about, companies.about),
   team_size = COALESCE(excluded.team_size, companies.team_size),
   stage = COALESCE(excluded.stage, companies.stage),
   batch = COALESCE(excluded.batch, companies.batch),
@@ -190,6 +199,8 @@ ON CONFLICT(key) DO UPDATE SET
   salary_max = COALESCE(excluded.salary_max, companies.salary_max),
   score = excluded.score,
   score_reasons = excluded.score_reasons,
+  prefs = excluded.prefs,
+  pick = excluded.pick,
   updated_at = excluded.updated_at
 RETURNING id, key`;
 
@@ -225,6 +236,8 @@ async function ingest(env, payload) {
     String(c.key).toLowerCase(), c.name, S(c.domain), S(c.website), S(c.one_liner), S(c.team_size), S(c.stage),
     S(c.batch), S(c.location), J(c.tags), J(c.sources), J(c.source_urls), J(c.jobs), S(c.salary_min), S(c.salary_max),
     Number(c.score) || 0, J(c.score_reasons), now,
+    JSON.stringify(c.prefs && typeof c.prefs === 'object' ? c.prefs : {}), c.pick ? 1 : 0,
+    S(String(c.about || '').slice(0, 2000)),
   )));
   const idByKey = new Map();
   upserts.forEach((r) => { const row = r.results?.[0]; if (row) idByKey.set(row.key, row.id); });
@@ -233,11 +246,21 @@ async function ingest(env, payload) {
   for (const c of list) {
     const companyId = idByKey.get(String(c.key).toLowerCase());
     if (!companyId) continue;
-    for (const p of (c.contacts || []).slice(0, 4)) {
+    for (const p of (c.contacts || []).slice(0, 5)) {
       const email = String(p.email || '').trim().toLowerCase();
-      if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(email)) continue;
-      contactStmts.push(db.prepare(UPSERT_CONTACT).bind(companyId, S(p.name), S(p.first_name), S(p.title), email,
-        S(p.email_source), Math.max(0, Math.min(100, Number(p.email_confidence) || 0)), S(p.linkedin), now));
+      const linkedin = /^https?:\/\/([a-z]+\.)?linkedin\.com\//i.test(String(p.linkedin || '')) ? String(p.linkedin).trim() : null;
+      if (/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(email)) {
+        // A founder first seen on LinkedIn only now has an email: fill it into that row instead of adding a twin.
+        contactStmts.push(db.prepare(`UPDATE contacts SET email = ?1, email_source = ?2, email_confidence = ?3 WHERE email IS NULL AND company_id = ?4
+          AND ((?5 IS NOT NULL AND linkedin = ?5) OR (?6 IS NOT NULL AND name = ?6)) AND NOT EXISTS (SELECT 1 FROM contacts WHERE email = ?1)`)
+          .bind(email, S(p.email_source), Math.max(0, Math.min(100, Number(p.email_confidence) || 0)), companyId, linkedin, S(p.name)));
+        contactStmts.push(db.prepare(UPSERT_CONTACT).bind(companyId, S(p.name), S(p.first_name), S(p.title), email,
+          S(p.email_source), Math.max(0, Math.min(100, Number(p.email_confidence) || 0)), linkedin, now));
+      } else if (linkedin && (p.name || p.first_name)) {
+        contactStmts.push(db.prepare(`INSERT INTO contacts (company_id, name, first_name, title, linkedin, created_at)
+          SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE company_id = ?1 AND (linkedin = ?5 OR (?2 IS NOT NULL AND name = ?2)))`)
+          .bind(companyId, S(p.name), S(p.first_name), S(p.title), linkedin, now));
+      }
     }
   }
   if (contactStmts.length) await db.batch(contactStmts);
@@ -255,7 +278,7 @@ async function ingest(env, payload) {
     const contacts = (await db.prepare(`SELECT p.*, c.name AS company_name FROM contacts p JOIN companies c ON c.id = p.company_id WHERE p.company_id IN (${fph})`).bind(...fresh).all()).results;
     const best = new Map();
     for (const p of contacts) {
-      if (block.blocked(p.email, p.company_name)) continue;
+      if (!p.email || block.blocked(p.email, p.company_name)) continue;
       const rank = p.email_confidence + titleRank(p.title);
       const cur = best.get(p.company_id);
       if (!cur || rank > cur.rank) best.set(p.company_id, { id: p.id, rank });
@@ -319,9 +342,13 @@ async function queue(env, url) {
   const s = await loadSettings(env.DB);
   const min = Number(url.searchParams.get('min_score') ?? s.min_score) || 0;
   const status = url.searchParams.get('status') === 'approved' ? 'approved' : 'queued';
-  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status = ?1 AND c.score >= ?2 ORDER BY c.score DESC LIMIT 40`).bind(status, min).all()).results;
-  const total = await env.DB.prepare('SELECT COUNT(*) AS n FROM outreach o JOIN companies c ON c.id = o.company_id WHERE o.status = ?1 AND c.score >= ?2').bind(status, min).first();
-  return { items: rows.map((r) => shape(r, s, true)), total: total?.n || 0, min_score: min };
+  const picks = url.searchParams.get('picks') === '1' ? 1 : 0;
+  const drafted = url.searchParams.get('drafted') === '1' ? 1 : 0;
+  const cond = 'o.status = ?1 AND c.score >= ?2 AND (?3 = 0 OR c.pick = 1) AND (?4 = 0 OR o.drafted_at IS NOT NULL)';
+  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE ${cond} ORDER BY (o.drafted_at IS NOT NULL) DESC, c.score DESC LIMIT 40`).bind(status, min, picks, drafted).all()).results;
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach o JOIN companies c ON c.id = o.company_id WHERE ${cond}`).bind(status, min, picks, drafted).first();
+  const items = await withPeople(env, rows.map((r) => shape(r, s, true)));
+  return { items, total: total?.n || 0, min_score: min, picks: Boolean(picks), drafted: Boolean(drafted) };
 }
 
 async function leads(env, url) {
@@ -332,11 +359,124 @@ async function leads(env, url) {
   const where = [];
   const binds = [];
   if (q) { binds.push(`%${q}%`); where.push(`(c.name LIKE ?${binds.length} OR c.one_liner LIKE ?${binds.length} OR c.domain LIKE ?${binds.length})`); }
+  if (url.searchParams.get('picks') === '1') where.push('c.pick = 1');
   if (status === 'no_contact') where.push('o.id IS NULL');
   else if (status) { binds.push(status); where.push(`o.status = ?${binds.length}`); }
   const sql = `${ROW_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY c.score DESC LIMIT 50 OFFSET ${offset}`;
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results;
-  return { items: rows.map((r) => shape(r, s, true)), offset };
+  return { items: await withPeople(env, rows.map((r) => shape(r, s, true))), offset };
+}
+
+// ---------------------------------------------------------------- tailored drafts + LinkedIn
+
+// Founders, CEO and CTO of each company who have a LinkedIn profile (up to 3), for copy-and-paste notes.
+const PEOPLE_COLS = 'id, company_id, name, first_name, title, email, linkedin, li_note, li_message, li_status, li_updated_at';
+const PEOPLE_ORDER = `CASE WHEN lower(title) LIKE '%ceo%' OR lower(title) LIKE '%chief executive%' THEN 0
+  WHEN lower(title) LIKE '%founder%' THEN 1 WHEN lower(title) LIKE '%cto%' OR lower(title) LIKE '%chief technology%' THEN 2 ELSE 3 END, id`;
+
+async function peopleFor(env, companyIds) {
+  if (!companyIds.length) return new Map();
+  const ph = companyIds.map((_, i) => `?${i + 1}`).join(',');
+  const rows = (await env.DB.prepare(`SELECT ${PEOPLE_COLS} FROM contacts WHERE company_id IN (${ph}) AND linkedin IS NOT NULL ORDER BY company_id, ${PEOPLE_ORDER}`)
+    .bind(...companyIds).all()).results;
+  const out = new Map();
+  for (const r of rows) {
+    const list = out.get(r.company_id) || [];
+    if (list.length < 3) list.push(r);
+    out.set(r.company_id, list);
+  }
+  return out;
+}
+
+async function withPeople(env, items) {
+  const people = await peopleFor(env, [...new Set(items.map((it) => it.company.id))]);
+  for (const it of items) it.people = people.get(it.company.id) || [];
+  return items;
+}
+
+function profileForDrafts(s) {
+  return {
+    name: s.my_name, role: s.my_role, years_experience: s.years_experience, stack: s.my_stack, highlight: s.my_highlight,
+    projects: s.my_projects, resume_link: s.resume_link, github: s.github, linkedin: s.linkedin, portfolio: s.portfolio,
+    country: s.my_country,
+  };
+}
+
+function draftView(r, s, people) {
+  const contact = r.contact_id ? { name: r.contact_name, first_name: r.first_name, title: r.contact_title, email: r.email } : null;
+  return {
+    company_id: r.company_id, name: r.name, website: r.website, domain: r.domain, one_liner: r.one_liner,
+    about: r.about, tags: parse(r.tags, []).slice(0, 12), batch: r.batch, team_size: r.team_size, stage: r.stage,
+    location: r.location, pick: Boolean(r.pick), score: r.score, score_reasons: parse(r.score_reasons, []),
+    jobs: parse(r.jobs, []).filter((j) => j.fit !== 'other').slice(0, 5).map((j) => ({ title: j.title, fit: j.fit, salary: j.salary, location: j.location, url: j.url })),
+    email: r.outreach_id && contact ? {
+      outreach_id: r.outreach_id, status: r.status, to: contact, drafted_at: r.drafted_at, angle: r.draft_angle,
+      current: renderEmail(s, r, contact, { subject: r.o_subject, body: r.o_body }),
+    } : null,
+    linkedin: (people || []).map((p) => ({ contact_id: p.id, name: p.name || p.first_name, title: p.title, profile: p.linkedin, note: p.li_note, message: p.li_message, status: p.li_status })),
+  };
+}
+
+// Leads that still need a tailored email (queued, not drafted) or LinkedIn notes (profile known, no note yet).
+async function draftsTodo(env, url) {
+  const s = await loadSettings(env.DB);
+  const picks = url.searchParams.get('picks') === '0' ? 0 : 1;
+  const limit = Math.max(1, Math.min(25, Number(url.searchParams.get('limit')) || 5));
+  const min = Number(url.searchParams.get('min_score') ?? 0) || 0;
+  const rows = (await env.DB.prepare(`${ROW_SELECT.replace('c.created_at AS c_created,', 'c.created_at AS c_created, c.about,')}
+    WHERE (?1 = 0 OR c.pick = 1) AND c.score >= ?2 AND (
+      (o.status = 'queued' AND o.drafted_at IS NULL)
+      OR (o.id IS NULL OR o.status IN ('queued', 'approved', 'skipped')) AND EXISTS (SELECT 1 FROM contacts x WHERE x.company_id = c.id AND x.linkedin IS NOT NULL AND x.li_note IS NULL AND x.li_status IS NULL)
+    )
+    ORDER BY c.score DESC LIMIT ?3`).bind(picks, min, limit).all()).results;
+  const people = await peopleFor(env, rows.map((r) => r.company_id));
+  return { profile: profileForDrafts(s), leads: rows.map((r) => draftView(r, s, people.get(r.company_id))) };
+}
+
+async function draftLead(env, companyId) {
+  const s = await loadSettings(env.DB);
+  const r = await env.DB.prepare(`${ROW_SELECT.replace('c.created_at AS c_created,', 'c.created_at AS c_created, c.about,')} WHERE c.id = ?1`).bind(companyId).first();
+  if (!r) return { error: 'No company with that id.' };
+  const people = await peopleFor(env, [companyId]);
+  return { profile: profileForDrafts(s), lead: draftView(r, s, people.get(companyId)) };
+}
+
+async function saveDraft(env, companyId, b) {
+  const db = env.DB;
+  const now = nowIso();
+  const out = { email: null, linkedin: [], errors: [] };
+  const o = await db.prepare('SELECT id, status FROM outreach WHERE company_id = ?1').bind(companyId).first();
+  if (b.email_body || b.email_subject) {
+    const subject = String(b.email_subject || '').trim();
+    const bodyText = String(b.email_body || '').trim();
+    if (!o) out.errors.push('No email contact for this company, so no email draft was saved.');
+    else if (!['queued', 'approved', 'skipped', 'failed'].includes(o.status)) out.errors.push(`The email is already ${o.status}; it was not changed.`);
+    else if (!subject || !bodyText) out.errors.push('An email draft needs both a subject and a body.');
+    else if (bodyText.length > 3000 || subject.length > 150) out.errors.push('Email draft is too long (subject <= 150, body <= 3000 characters).');
+    else {
+      await db.prepare('UPDATE outreach SET subject = ?2, body = ?3, drafted_at = ?4, draft_angle = ?5, updated_at = ?4 WHERE id = ?1')
+        .bind(o.id, subject, bodyText, now, b.angle ? String(b.angle).slice(0, 300) : null).run();
+      out.email = { outreach_id: o.id, saved: true };
+    }
+  }
+  for (const li of Array.isArray(b.linkedin) ? b.linkedin : []) {
+    const id = Number(li.contact_id);
+    const note = String(li.note || '').trim();
+    const message = String(li.message || '').trim();
+    const p = await db.prepare('SELECT id FROM contacts WHERE id = ?1 AND company_id = ?2').bind(id, companyId).first();
+    if (!p) { out.errors.push(`Contact ${id} is not at this company.`); continue; }
+    if (note.length > 200) { out.errors.push(`Note for contact ${id} is ${note.length} characters; LinkedIn allows 200. Shorten it.`); continue; }
+    await db.prepare('UPDATE contacts SET li_note = ?2, li_message = ?3, li_updated_at = ?4 WHERE id = ?1')
+      .bind(id, note || null, message.slice(0, 1500) || null, now).run();
+    out.linkedin.push({ contact_id: id, saved: true });
+  }
+  return out;
+}
+
+async function linkedinStatus(env, id, b) {
+  const status = ['requested', 'connected', 'messaged'].includes(b.status) ? b.status : null;
+  await env.DB.prepare('UPDATE contacts SET li_status = ?2, li_updated_at = ?3 WHERE id = ?1').bind(id, status, nowIso()).run();
+  return { ok: true, status };
 }
 
 async function replies(env) {
@@ -372,7 +512,7 @@ async function outreachAction(env, id, b) {
         .bind(id, b.subject ? String(b.subject) : null, b.body ? String(b.body) : null, now).run();
       break;
     case 'reset_text':
-      await db.prepare('UPDATE outreach SET subject = NULL, body = NULL, updated_at = ?2 WHERE id = ?1').bind(id, now).run();
+      await db.prepare('UPDATE outreach SET subject = NULL, body = NULL, drafted_at = NULL, draft_angle = NULL, updated_at = ?2 WHERE id = ?1').bind(id, now).run();
       break;
     case 'block':
       await suppress(env, row.email, 'blocked by you');
@@ -389,8 +529,9 @@ async function outreachAction(env, id, b) {
 
 async function approveAll(env, b) {
   const min = Number(b.min_score) || 0;
-  const r = await env.DB.prepare("UPDATE outreach SET status = 'approved', updated_at = ?2 WHERE status = 'queued' AND company_id IN (SELECT id FROM companies WHERE score >= ?1)")
-    .bind(min, nowIso()).run();
+  const picks = b.picks ? 1 : 0;
+  const r = await env.DB.prepare("UPDATE outreach SET status = 'approved', updated_at = ?2 WHERE status = 'queued' AND company_id IN (SELECT id FROM companies WHERE score >= ?1 AND (?3 = 0 OR pick = 1))")
+    .bind(min, nowIso(), picks).run();
   return { approved: r.meta?.changes || 0 };
 }
 
@@ -473,8 +614,9 @@ async function sendTick(env, { manual }) {
   if (budget > 0) {
     const rows = (await db.prepare(`${ROW_SELECT}
       WHERE (o.status = 'approved' OR (?1 = 1 AND o.status = 'queued' AND c.score >= ?2)) AND p.email_confidence >= ?3
+        AND (?5 = 0 OR o.drafted_at IS NOT NULL)
       ORDER BY (o.status = 'approved') DESC, c.score DESC LIMIT ?4`)
-      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 5).all()).results;
+      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 5, s.send_only_drafted ? 1 : 0).all()).results;
     for (const r of rows) {
       if (budget <= 0) break;
       if (block.blocked(r.email, r.name)) {

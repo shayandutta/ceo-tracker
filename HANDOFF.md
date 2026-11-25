@@ -11,7 +11,15 @@ on free tiers.
 ## Targeting rules (the owner's own decisions; don't loosen them)
 - **AI/software engineering startups only.**
 - **Remote only, open to India / worldwide / APAC.** "Remote (US)", "Remote (EU)" and "SF / Remote" are dropped. A
-  plain "Remote" with no region is kept but marked *region not stated* and ranked lower.
+  plain "Remote" with no region is kept but marked *region not stated* and ranked lower. Sources must not invent
+  "Worldwide" when a board leaves the location blank.
+- **"My picks" is a filter, not a cut** (owner's decision, 2026-11-25: "don't cut any"). The owner applies to picks
+  first. A lead is a pick when it is clearly open to India, has a small team (`pick_max_team`, default 25; unknown
+  size counts only if nothing hints at a big company: "publicly traded", 100+ people in the text, Series C+, $100M+),
+  and has no long interview process (3+ rounds, LeetCode/HackerRank, online assessments, panel/onsite loops).
+  Each lead carries `prefs` tags and `pick` (D1 columns); `?picks=1` filters Review, approve-all and Leads.
+  Paid trials, take-homes, founder calls, 1–2 rounds or "no LeetCode" add +8 to the score.
+  Detection: `hiringProcess()` and `companySize()` in `fetcher/lib.js`. Most posts don't describe their process.
 - **Must be able to pay**: a posted salary ≥ `min_salary_usd` (default $25k), or funding evidence (amount, stage,
   named investors, YC, Apollo org data), or a team of 8+.
 - **YC is not a benchmark.** It is one funding signal, worth about a seed round. Non-YC funded startups matter equally.
@@ -38,6 +46,20 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
   `fetcher/lib.js` holds `remoteFit`, `parseFunding`, `parseSalary`, `jobFit` and `techFit`.
 - `fetcher/sources/`: yc, hn, boards (Remote OK, Remotive, Himalayas, Jobicy, WWR, Working Nomads, Clearbit), ats
   (Ashby/Greenhouse/Lever), apollo.
+
+## Tailored drafts (added 2026-11-25)
+- `mcp/server.js`: dependency-free stdio MCP server (tools `get_profile`, `list_leads_to_draft`, `get_lead`,
+  `save_draft`; prompt `draft_picks`). It calls the Worker with `APP_TOKEN`. The owner chose Claude Code on the Max
+  plan over the Claude API so drafts cost nothing; no API key is used anywhere.
+- Worker: `GET /api/drafts/todo`, `GET|POST /api/drafts/:company_id`, `POST /api/contacts/:id/linkedin`.
+  `outreach.drafted_at/draft_angle`; `contacts.li_note/li_message/li_status`; `companies.about`.
+  `contacts.email` is nullable now: founders known only on LinkedIn are stored for notes, never emailed.
+- Setting `send_only_drafted` (default true): the send cron skips emails without a tailored draft.
+  Any custom body gets the opt-out line appended if it's missing.
+- Setting `my_projects` (one per line, split on new lines only). Drafts must only use what is in the profile.
+- LinkedIn is copy-and-paste by the owner. Never automate LinkedIn (its terms forbid it).
+- Verified on a local Worker + local D1: ingest (idempotent, 79 LinkedIn-only founders), list, save, 200-char note
+  rejection, opt-out append, LinkedIn status, send-guard query. Not yet run from a real Claude Code session.
 
 ## Done and verified locally
 - The full PWA UI, designed for a phone, in light and dark. Swipe right to approve and left to skip in Review.
@@ -69,7 +91,9 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
    until these are set. Then run "Find leads" by hand once.
 6. **First real test**: Gmail send and reply detection have **never been tested end to end**. Use "Email me a test"
    in Setup, then check that the first approved sends thread correctly and that the replies cron picks up a reply.
-7. **On the phone**: sign in, fill in the profile, add the current employer's domain under *Never email*, Add to
+7. **Drafts**: fill *My projects* in Setup, put WORKER_URL + APP_TOKEN in `.env`, then in Claude Code run
+   `/mcp__cold-start__draft_picks`. Review the ✎ Tailored emails in the app.
+8. **On the phone**: sign in, fill in the profile, add the current employer's domain under *Never email*, Add to
    Home screen, then Resume sending.
 
 ## Possible improvements (scope, not started)

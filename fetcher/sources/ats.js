@@ -16,13 +16,13 @@ async function ashby(slug) {
   return (r.jobs || []).filter((j) => j.isListed !== false).map((j) => ({
     title: j.title, url: j.jobUrl, location: j.location || (j.isRemote ? 'Remote' : ''), minExp: '',
     salary: j.compensation?.compensationTierSummary || j.compensation?.scrapeableCompensationSalarySummary || '',
-    text: stripHtml(j.descriptionPlain || j.descriptionHtml || '').slice(0, 2000),
+    text: stripHtml(j.descriptionPlain || j.descriptionHtml || '').slice(0, 5000),
   }));
 }
 async function greenhouse(slug) {
   const r = await http(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`);
   return (r.jobs || []).map((j) => {
-    const text = stripHtml(j.content || '').slice(0, 2500);
+    const text = stripHtml(j.content || '').slice(0, 5000);
     return { title: j.title, url: j.absolute_url, location: j.location?.name || '', minExp: '', salary: '', text };
   });
 }
@@ -31,7 +31,7 @@ async function lever(slug) {
   return (r || []).map((j) => ({
     title: j.text, url: j.hostedUrl, location: j.categories?.location || '', minExp: '',
     salary: j.salaryRange ? `${j.salaryRange.currency || '$'}${j.salaryRange.min}-${j.salaryRange.max}` : '',
-    text: (j.descriptionPlain || '').slice(0, 2000),
+    text: (j.descriptionPlain || '').slice(0, 5000),
   }));
 }
 

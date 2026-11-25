@@ -1,7 +1,10 @@
 // Scores a company 0-100 for a remote 1-2 year engineer. Order of importance:
-//   hard filters: AI/software, remote and hireable from your country, evidence it can pay
-//   then: pay level, funding, roles that fit your level, small team, contact quality
-import { jobFit, parseSalary, techFit, remoteFit, parseFunding } from './lib.js';
+//   hard filters: AI/software, team <= max_team_size, remote and hireable from your country, evidence it can pay
+//   then: pay level, funding, roles that fit your level, short work-based hiring, small team, contact quality
+// Preferences never drop a lead. They are tags (`prefs`) plus one `pick` flag that the app can filter on:
+//   pick = clearly open to your country + small team (<= pick_max_team, or unknown with no sign of a big
+//   company) + no long interview process
+import { jobFit, parseSalary, techFit, remoteFit, parseFunding, hiringProcess, companySize } from './lib.js';
 
 const fmtMoney = (v) => (v >= 1e9 ? `$${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `$${Math.round(v / 1e6)}M` : `$${Math.round(v / 1e3)}k`);
 
@@ -13,7 +16,13 @@ export function evaluate(c, cfg) {
   // ---- Hard filter 1: AI / software only
   const tech = techFit(text, cfg.keywords_extra || []);
   if (tech === 'none') return { keep: false, why: 'not AI/software' };
-  if (c.team_size && c.team_size > cfg.max_team_size) return { keep: false, why: 'team too big' };
+  const teamSize = c.team_size || null;
+  if (teamSize && teamSize > cfg.max_team_size) return { keep: false, why: 'team too big' };
+  // Boards rarely give a size, so read hints from the text. Text sizes can describe a sub-team
+  // ("a team of 5 people"), so they only ever mark a company as big, never prove it small.
+  const sz = companySize(text);
+  const pickMax = cfg.pick_max_team || 25;
+  let bigSign = sz.big || (sz.size && sz.size > pickMax ? `${sz.size}+ people` : null);
 
   // ---- Roles
   const jobs = (c.jobs || []).map((j) => ({ ...j, fit: j.fit || jobFit(j) }));
@@ -38,6 +47,11 @@ export function evaluate(c, cfg) {
   }
   if (remote === 'open') { score += 14; reasons.push(`remote, open to ${cfg.my_country || 'you'}`); }
   else if (remote === 'maybe') { score += 6; reasons.push('remote, region not stated'); }
+
+  // ---- Hiring process: experience and real work over many interview rounds
+  const proc = hiringProcess([c.long_description, ...eng.map((j) => j.text)].filter(Boolean).join('\n'));
+  if (proc.light) { score += 8; reasons.push(`short hiring: ${proc.light}`); }
+  else if (proc.heavy) reasons.push(`long interview process (${proc.heavy})`);
 
   // ---- Money: posted pay
   let pay = null;
@@ -69,10 +83,14 @@ export function evaluate(c, cfg) {
   else if (c.batch) reasons.push('YC-backed');
   if (f.investor && !/y ?combinator/i.test(f.investor)) reasons.push(`backed by ${f.investor}`);
 
+  // Late-stage money usually means a big company: Series C+ or $100M+ raised.
+  if (!bigSign && /series [c-z]/i.test(stage || '')) bigSign = stage;
+  if (!bigSign && amount && amount >= 100e6) bigSign = `raised ${fmtMoney(amount)}`;
+
   // ---- Hard filter 3: some evidence they can pay a salary
-  const payroll = c.team_size && c.team_size >= 8;
+  const payroll = teamSize && teamSize >= 8;
   if (cfg.require_money_signal !== false && !pay && !fundPts && !payroll) return { keep: false, why: 'no sign of funding or pay' };
-  if (payroll && !pay && !fundPts) { score += 4; reasons.push(`${c.team_size} people on payroll`); }
+  if (payroll && !pay && !fundPts) { score += 4; reasons.push(`${teamSize} people on payroll`); }
 
   // ---- Role fit for your level
   if (good.length) { score += 15; reasons.push(`${good.length} role${good.length > 1 ? 's' : ''} open to 1-2 yrs`); }
@@ -81,7 +99,7 @@ export function evaluate(c, cfg) {
   else if (c.is_hiring) { score += 4; reasons.push('hiring'); }
 
   // ---- Team size: small but able to pay
-  const ts = c.team_size;
+  const ts = teamSize;
   if (ts) {
     score += ts <= 3 ? 8 : ts <= 10 ? 12 : ts <= 20 ? 11 : ts <= 35 ? 9 : 6;
     reasons.unshift(`${ts} people`);
@@ -104,10 +122,24 @@ export function evaluate(c, cfg) {
   else if (bestConf >= 60) score += 2;
 
   score = Math.max(0, Math.min(100, Math.round(score)));
+
+  // ---- Your preferences: tags only, nothing is dropped here
+  const small = teamSize ? teamSize <= pickMax : !bigSign;
+  const prefs = {
+    india: remote === 'open',
+    small,
+    size_unknown: !teamSize,
+    big: bigSign || null,
+    short_process: proc.light || null,
+    long_process: proc.heavy || null,
+  };
+  const pick = prefs.india && small && !bigSign && !proc.heavy;
   return {
     keep: true,
     score,
     reasons,
+    prefs,
+    pick,
     remote,
     jobs: jobs
       .sort((a, b) => ({ good: 0, ok: 1, poor: 2, other: 3 })[a.fit] - ({ good: 0, ok: 1, poor: 2, other: 3 })[b.fit])

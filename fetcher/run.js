@@ -38,10 +38,27 @@ const LIMITS = {
 };
 
 const DEFAULT_CFG = {
-  max_team_size: 50, target_locations: ['Remote', 'India'], needs_visa: true, keywords_extra: [],
+  max_team_size: 50, pick_max_team: 25, target_locations: ['Remote', 'India'], needs_visa: true, keywords_extra: [],
   remote_only: true, my_country: 'India', min_salary_usd: 25000, require_money_signal: true,
   exclude_domains: [], exclude_companies: [], apollo_credits_left: 0, hunter_credits_left: 0,
 };
+
+// Email contacts first, then founders / CEO / CTO we only know on LinkedIn (for copy-and-paste notes in the app).
+const LEADER = /(founder|\bceo\b|chief executive|\bcto\b|chief technology)/i;
+function withLinkedInPeople(c) {
+  const out = (c.contacts || []).filter((p) => p.email).slice(0, 3);
+  const seen = new Set(out.map((p) => String(p.name || p.first_name || '').toLowerCase()));
+  for (const f of c._founders || []) {
+    if (!f.linkedin || !LEADER.test(f.title || 'Founder')) continue;
+    const name = f.name || [f.first, f.last].filter(Boolean).join(' ');
+    const same = out.find((p) => p.first_name && f.first && p.first_name.toLowerCase() === f.first.toLowerCase());
+    if (same) { same.linkedin = same.linkedin || f.linkedin; continue; }
+    if (seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({ name, first_name: f.first, title: f.title || 'Founder', linkedin: f.linkedin });
+  }
+  return out.slice(0, 5);
+}
 
 async function worker(pathname, init = {}) {
   return http(`${WORKER_URL.replace(/\/$/, '')}${pathname}`, {
@@ -108,7 +125,12 @@ async function main() {
     (cfg.exclude_companies || []).some((n) => n && c.name.toLowerCase().includes(n.toLowerCase()));
 
   let companies = [...byKey.values()].filter((c) => !excluded(c));
-  const pre = (c) => evaluate(c, cfg);
+  const why = {};
+  const pre = (c) => {
+    const e = evaluate(c, cfg);
+    if (!e.keep) why[e.why] = (why[e.why] || 0) + 1;
+    return e;
+  };
   companies = companies.filter((c) => { const e = pre(c); c._pre = e.score || 0; return e.keep; });
   companies.sort((a, b) => b._pre - a._pre);
   log(`merged ${byKey.size} companies -> ${companies.length} remote AI/software companies that can pay, team <= ${cfg.max_team_size}`);
@@ -116,8 +138,9 @@ async function main() {
   // ---- 3. Details: YC pages (founders + jobs with salary/experience), then ATS boards for the rest
   await enrichYc(companies.filter((c) => c._yc_slug), LIMITS.ycPages);
   await atsJobs(companies.filter((c) => c.domain && !c._yc_slug), LIMITS.atsProbes);
-  for (const c of companies) c._pre = pre(c).score || 0;
+  companies = companies.filter((c) => { const e = pre(c); c._pre = e.score || 0; return e.keep; });
   companies.sort((a, b) => b._pre - a._pre);
+  log(`after details: ${companies.length} companies left. dropped: ${Object.entries(why).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`);
 
   // ---- 4. Find a founder email for the best leads that don't have one yet
   let apolloLeft = APOLLO_API_KEY ? cfg.apollo_credits_left : 0;
@@ -205,22 +228,26 @@ async function main() {
       location: (e.jobs.find((j) => j.fit !== 'other' && /remote|anywhere|worldwide/i.test(j.location || ''))?.location) || c.location || 'Remote', tags: (c.tags || []).slice(0, 12),
       sources: c.sources || [], source_urls: (c.source_urls || []).slice(0, 5),
       jobs: e.jobs, salary_min: e.salary_min, salary_max: e.salary_max, score: e.score, score_reasons: e.reasons,
-      contacts: (c.contacts || []).filter((p) => p.email).slice(0, 4),
+      prefs: e.prefs, pick: e.pick,
+      about: String(c.long_description || '').replace(/\s+/g, ' ').trim().slice(0, 2000) || null,
+      contacts: withLinkedInPeople(c),
     });
   }
   out.sort((a, b) => b.score - a.score || (b.salary_max || 0) - (a.salary_max || 0));
   stats.kept = out.length;
-  stats.with_email = out.filter((c) => c.contacts.length).length;
+  stats.with_email = out.filter((c) => c.contacts.some((p) => p.email)).length;
+  stats.with_linkedin = out.filter((c) => c.contacts.some((p) => p.linkedin)).length;
+  stats.picks = out.filter((c) => c.pick).length;
 
   if (DRY) {
     const dir = path.join(HERE, '.out');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'leads.json'), JSON.stringify(out, null, 2));
     console.table(out.slice(0, 25).map((c) => ({
-      score: c.score, name: c.name.slice(0, 24), team: c.team_size ?? '?', pay: c.salary_max ? `$${Math.round(c.salary_max / 1000)}k` : '',
+      pick: c.pick ? '*' : '', score: c.score, name: c.name.slice(0, 24), team: c.team_size ?? '?', pay: c.salary_max ? `$${Math.round(c.salary_max / 1000)}k` : '',
       src: c.sources.join(','), email: c.contacts[0]?.email || '', why: c.score_reasons.slice(0, 3).join('; ').slice(0, 60),
     })));
-    log(`dry run: ${out.length} leads (${stats.with_email} with email) written to fetcher/.out/leads.json`);
+    log(`dry run: ${out.length} leads (${stats.with_email} with email, ${stats.with_linkedin} with founder LinkedIn, ${stats.picks} picks) written to fetcher/.out/leads.json`);
   } else {
     // Push changed/new companies; known ones are re-sent only to refresh their score and jobs.
     for (let i = 0; i < out.length; i += 40) {

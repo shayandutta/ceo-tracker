@@ -193,7 +193,9 @@ export function remoteFit(locations, myCountry = 'India') {
 }
 
 // ---------- money: funding evidence in free text ----------
-const INVESTORS = /\b(sequoia|a16z|andreessen|accel|benchmark|lightspeed|index ventures|greylock|kleiner|general catalyst|founders fund|khosla|tiger global|insight partners|coatue|8vc|first round|spark capital|matrix partners|bessemer|peak xv|nexus venture|blume|elevation capital|gv\b|google ventures|lux capital|thrive capital|felicis|redpoint|initialized|soma capital|pear vc|conviction|south park commons|neo\b|abstract ventures|craft ventures|ribbit|ycombinator|y combinator|openai startup fund|nvidia|microsoft|salesforce ventures)\b/i;
+const INVESTORS = /\b(sequoia|a16z|andreessen horowitz|accel|lightspeed|index ventures|greylock|kleiner perkins|general catalyst|founders fund|khosla|tiger global|insight partners|coatue|8vc|first round capital|spark capital|matrix partners|bessemer|peak xv|nexus venture|blume ventures|elevation capital|google ventures|lux capital|thrive capital|felicis|redpoint|initialized capital|soma capital|pear vc|south park commons|abstract ventures|craft ventures|ribbit|ycombinator|y combinator|openai startup fund|salesforce ventures)\b/i;
+// Names that are also ordinary words ("benchmark", "first round", "neo") only count right after funding words.
+const INVESTORS_CTX = /\b(?:backed by|funded by|investors?(?: include| including)?|led by|raised from|participation from|support from)\b[^.\n]{0,80}?\b(benchmark|first round|initialized|conviction|neo|gv|nvidia|microsoft|kleiner|andreessen)\b/i;
 
 export function parseFunding(text) {
   const t = decodeEntities(String(text || ''));
@@ -207,6 +209,64 @@ export function parseFunding(text) {
   for (const m of t.matchAll(/\$\s?(\d+(?:\.\d+)?)\s?(m|mm|million|b|bn|billion)\s+(?:seed|pre-seed|series [a-e]|in (?:total )?funding|round|raise|funding)/gi)) add(m[1], m[2]);
   const st = t.match(/\bseries\s+([a-e])\b/i);
   const stage = st ? `Series ${st[1].toUpperCase()}` : /\bpre[- ]seed\b/i.test(t) ? 'Pre-seed' : /\bseed(?:[- ]stage| round| funded|-backed)\b/i.test(t) ? 'Seed' : null;
-  const investor = t.match(INVESTORS)?.[0] || null;
+  const investor = t.match(INVESTORS)?.[0] || t.match(INVESTORS_CTX)?.[1] || null;
   return { amount, stage, investor };
+}
+
+// ---------- hiring process: does work and experience count more than interview rounds? ----------
+// heavy: a long or puzzle-style process (3+ rounds, LeetCode, online assessments, panel / onsite loops).
+// light: a short, work-based process (paid trial, take-home, founder call, 1-2 rounds, "no LeetCode").
+const NUM = '(\\d|one|two|three|four|five|six|seven)';
+const N = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7 };
+const ROUNDS_RE = new RegExp(`\\b${NUM}\\s*(?:-|\\s)?\\s*(?:\\w+\\s)?(?:rounds?|stages?|steps?|interviews?)\\b`, 'gi');
+const NEGATED = /\b(no|not|never|without|zero|skip|don'?t|won'?t|nor)\b[^.\n]{0,25}$/i;
+const HEAVY_RE = /\b(leet ?code|hacker ?rank|codility|codesignal|online assessments?|coding assessments?|aptitude tests?|whiteboard(?:ing)? (?:interviews?|coding|rounds?)|onsite loop|interview loop|panel interviews?|bar[- ]raiser|super ?day|assessment centre|assessment center)\b/gi;
+const LIGHT_RE = /\b(paid (?:work )?trials?|paid (?:trial )?projects?|trial (?:project|week|day|period of work)|take[- ]home|no leet ?code|no whiteboard|no (?:brain ?teasers|puzzles|algorithm (?:quizzes|puzzles))|(?:chat|call|talk|meet) with (?:the |our )?(?:founders?|ceo|cto)|founder (?:call|chat|interview)|(?:fast|quick|short|simple|lightweight|streamlined) (?:hiring |interview )?process|(?:hire|decision|offer) (?:you )?within (?:a|one|1|two|2|a few) (?:days?|weeks?)|show us (?:what|something) you(?:'ve| have)? built|real[- ]world (?:tasks?|problems?|projects?|work sample)|work samples?|pair(?:ing)? (?:on|session|with us))\b/i;
+
+export function hiringProcess(text) {
+  const t = String(text || '');
+  if (!t) return { heavy: null, light: null };
+  let heavy = null;
+  // "3 rounds", "four-stage interview process", "5 interviews" (only counts when near interview/process words)
+  for (const m of t.matchAll(ROUNDS_RE)) {
+    const n = Number(m[1]) || N[m[1].toLowerCase()];
+    const near = t.slice(Math.max(0, m.index - 60), m.index + m[0].length + 60);
+    if (!/interview|hiring|process|recruit/i.test(near)) continue;
+    if (n >= 3) { heavy = `${n} interview rounds`; break; }
+  }
+  if (!heavy) {
+    for (const m of t.matchAll(HEAVY_RE)) {
+      if (NEGATED.test(t.slice(Math.max(0, m.index - 40), m.index))) continue; // "no LeetCode", "we don't do HackerRank"
+      heavy = m[0].toLowerCase();
+      break;
+    }
+  }
+  let light = t.match(LIGHT_RE)?.[0]?.toLowerCase() || null;
+  if (!light) {
+    for (const m of t.matchAll(ROUNDS_RE)) {
+      const n = Number(m[1]) || N[m[1].toLowerCase()];
+      const near = t.slice(Math.max(0, m.index - 60), m.index + m[0].length + 60);
+      if (n <= 2 && /interview|hiring|process/i.test(near)) { light = `${n} interview round${n > 1 ? 's' : ''}`; break; }
+    }
+  }
+  return { heavy, light };
+}
+
+// ---------- company size from free text, for boards that don't give a team size ----------
+// Returns { size, big }: size is a headcount stated in the text; big is a sign of a large or public company.
+// Only phrases a company uses about itself ("used by Fortune 500 companies" says nothing about its own size).
+const BIG_RE = /\b(we(?:'re| are) (?:a )?(?:publicly traded|public company)|(?:nasdaq|nyse)\s*:\s*[A-Z]{1,5}|thousands of employees|employees (?:across|in) \d+ countries|offices (?:across|in) \d+ countries)\b/;
+export function companySize(text) {
+  const t = decodeEntities(String(text || '')).replace(/,(?=\d{3})/g, '');
+  let size = null;
+  for (const m of t.matchAll(/\b(?:team of|over|more than|nearly|about|around)?\s*(\d{1,6})\+?\s*(?:full[- ]time\s)?(?:employees|people|team members|staff|teammates|humans)\b/gi)) {
+    const before = t.slice(Math.max(0, m.index - 20), m.index);
+    const after = t.slice(m.index + m[0].length, m.index + m[0].length + 25);
+    if (/(used|trusted|loved|relied on) by\s*$/i.test(before) || /^\s*(use|rely|trust|love|in our community|have used)/i.test(after)) continue;
+    const n = Number(m[1]);
+    if (n >= 2 && n < 200000 && (!size || n > size)) size = n;
+  }
+  const team = t.match(/\bteam of (\d{1,4})\b/i)?.[1];
+  if (team && !size) size = Number(team);
+  return { size, big: t.match(BIG_RE)?.[0] || null };
 }

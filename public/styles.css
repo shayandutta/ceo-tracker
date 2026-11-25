@@ -149,6 +149,14 @@ main {
 }
 .chip b { font-weight: 600; }
 .chip.pay { background: var(--good-soft); color: var(--good); }
+.chip.good { background: var(--good-soft); color: var(--good); }
+.chip.bad { background: var(--bad-soft); color: var(--bad); white-space: normal; }
+.chip.pick { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.pick-dot { color: var(--accent); }
+.angle { margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft); }
+.li-person { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.li-text { margin: 0; white-space: pre-wrap; }
+.li-steps button { font-size: 13px; }
 
 /* ---------- Today ---------- */
 .status-card { display: grid; gap: 14px; padding: 18px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }

@@ -10,11 +10,15 @@ export const DEFAULTS = {
   weekdays_only: true,
   min_score: 45,
   min_email_confidence: 50,
+  send_only_drafted: true, // only send emails that got a tailored draft (Claude Code via the MCP server)
   followup_enabled: true,
   followup_days: 5,
 
   // Targeting (read by the lead fetcher)
   max_team_size: 50,
+  // "My picks" (a filter, drops nothing): clearly open to my_country, team <= pick_max_team (or unknown with no
+  // sign of a big company), and no long interview process (3+ rounds, LeetCode, online assessments, panel loops)
+  pick_max_team: 25,
   remote_only: true, // only roles you can do remotely from my_country
   my_country: 'India',
   min_salary_usd: 25000, // drop roles whose posted pay is below this (USD/yr)
@@ -37,6 +41,8 @@ export const DEFAULTS = {
   github: '',
   linkedin: '',
   portfolio: '',
+  // One per line: name — what it does — stack — link. Tailored drafts pick the 1-2 that fit each company.
+  my_projects: [],
 
   // Templates
   subject: 'Software engineer keen to join {company}',
@@ -77,7 +83,7 @@ export async function saveSettings(db, patch) {
   const current = await loadSettings(db);
   const next = { ...current };
   for (const [k, v] of Object.entries(patch || {})) {
-    if (k in DEFAULTS) next[k] = coerce(DEFAULTS[k], v);
+    if (k in DEFAULTS) next[k] = coerce(DEFAULTS[k], v, LINES_ONLY.has(k));
   }
   await db
     .prepare("INSERT INTO settings (key, value) VALUES ('app', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
@@ -86,7 +92,10 @@ export async function saveSettings(db, patch) {
   return next;
 }
 
-function coerce(def, v) {
+// Lists whose items may contain commas: split on new lines only.
+const LINES_ONLY = new Set(['my_projects']);
+
+function coerce(def, v, linesOnly = false) {
   if (typeof def === 'boolean') return v === true || v === 'true' || v === 1 || v === 'on';
   if (typeof def === 'number') {
     const n = Number(v);
@@ -94,7 +103,7 @@ function coerce(def, v) {
   }
   if (Array.isArray(def)) {
     if (Array.isArray(v)) return v.map(String).map((s) => s.trim()).filter(Boolean);
-    return String(v || '').split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+    return String(v || '').split(linesOnly ? /\n/ : /[\n,]/).map((s) => s.trim()).filter(Boolean);
   }
   return String(v ?? '');
 }
@@ -160,12 +169,15 @@ export function renderTemplate(tpl, vars) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+export const OPT_OUT = 'If this isn\'t relevant, just reply "no" and I won\'t email again.';
+const HAS_OPT_OUT = /reply\s+["“]?no["”]?|unsubscribe|won'?t (email|write) (you )?again/i;
+
 export function renderEmail(settings, company, contact, override = {}) {
   const vars = templateVars(settings, company, contact);
-  return {
-    subject: renderTemplate(override.subject || settings.subject, vars),
-    body: renderTemplate(override.body || settings.body, vars),
-  };
+  let body = renderTemplate(override.body || settings.body, vars);
+  // Custom and tailored emails keep the opt-out line too.
+  if (override.body && !HAS_OPT_OUT.test(body)) body = `${body}\n\n${OPT_OUT}`;
+  return { subject: renderTemplate(override.subject || settings.subject, vars), body };
 }
 
 // Fields that must be filled before anything is sent.

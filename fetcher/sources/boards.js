@@ -13,16 +13,16 @@ export async function remoteOk() {
       domain: null,
       website: null,
       one_liner: null,
-      long_description: stripHtml(j.description || '').slice(0, 3000) + ' ' + (j.tags || []).join(' '),
+      long_description: stripHtml(j.description || '').slice(0, 6000) + ' ' + (j.tags || []).join(' '),
       team_size: null,
-      location: `Remote (${j.location || 'Worldwide'})`,
+      location: j.location ? `Remote (${j.location})` : 'Remote',
       tags: j.tags || [],
       sources: ['remoteok'],
       source_urls: [j.url],
       jobs: [{
-        title: j.position, url: j.url, location: `Remote (${j.location || 'Worldwide'})`, minExp: '',
+        title: j.position, url: j.url, location: j.location ? `Remote (${j.location})` : 'Remote', minExp: '',
         salary: j.salary_min && j.salary_max ? `$${Math.round(j.salary_min / 1000)}k-$${Math.round(j.salary_max / 1000)}k` : '',
-        text: stripHtml(j.description || '').slice(0, 2000),
+        text: stripHtml(j.description || '').slice(0, 5000),
       }],
       salary_hint: j.salary_max ? { min: j.salary_min || j.salary_max, max: j.salary_max } : null,
       remote: true,
@@ -39,13 +39,13 @@ export async function remotive() {
     domain: null,
     website: null,
     one_liner: null,
-    long_description: stripHtml(j.description || '').slice(0, 3000) + ' ' + (j.tags || []).join(' '),
+    long_description: stripHtml(j.description || '').slice(0, 6000) + ' ' + (j.tags || []).join(' '),
     team_size: null,
-    location: `Remote (${j.candidate_required_location || 'Worldwide'})`,
+    location: (j.candidate_required_location ? `Remote (${j.candidate_required_location})` : 'Remote'),
     tags: j.tags || [],
     sources: ['remotive'],
     source_urls: [j.url],
-    jobs: [{ title: j.title, url: j.url, location: `Remote (${j.candidate_required_location || 'Worldwide'})`, minExp: '', salary: j.salary || '', text: stripHtml(j.description || '').slice(0, 2000) }],
+    jobs: [{ title: j.title, url: j.url, location: (j.candidate_required_location ? `Remote (${j.candidate_required_location})` : 'Remote'), minExp: '', salary: j.salary || '', text: stripHtml(j.description || '').slice(0, 5000) }],
     remote: true,
     contacts: [],
   }));
@@ -85,7 +85,7 @@ export async function himalayas(myCountry = 'India', pagesPerQuery = 5) {
           name: j.companyName.trim(),
           domain: null, website: null,
           one_liner: j.excerpt || null,
-          long_description: stripHtml(j.description || '').slice(0, 3000),
+          long_description: stripHtml(j.description || '').slice(0, 6000),
           team_size: null,
           location: restr.length ? `Remote (${restr.join(', ')})` : 'Remote (Worldwide)',
           tags: [...(j.categories || []), ...(j.parentCategories || [])],
@@ -114,11 +114,11 @@ export async function himalayas(myCountry = 'India', pagesPerQuery = 5) {
 export async function jobicy() {
   const r = await cached('jobicy', 12, () => http('https://jobicy.com/api/v2/remote-jobs?count=100&industry=engineering')).catch(() => null);
   const out = (r?.jobs || []).filter((j) => isEngRole(j.jobTitle)).map((j) => {
-    const loc = `Remote (${j.jobGeo || 'Anywhere'})`;
+    const loc = j.jobGeo ? `Remote (${j.jobGeo})` : 'Remote';
     const sal = j.salaryMax || j.annualSalaryMax ? `${j.salaryCurrency || 'USD'} ${j.salaryMin || j.annualSalaryMin || ''} - ${j.salaryMax || j.annualSalaryMax}${j.salaryPeriod && j.salaryPeriod !== 'yearly' ? ` ${j.salaryPeriod}` : ''}` : '';
     return {
       name: String(j.companyName || '').trim(), domain: null, website: null, one_liner: null,
-      long_description: stripHtml(j.jobDescription || j.jobExcerpt || '').slice(0, 3000) + ' ' + (j.jobIndustry || []).join(' '),
+      long_description: stripHtml(j.jobDescription || j.jobExcerpt || '').slice(0, 6000) + ' ' + (j.jobIndustry || []).join(' '),
       team_size: null, location: loc, tags: j.jobIndustry || [], sources: ['jobicy'], source_urls: [j.url],
       jobs: [{ title: j.jobTitle, url: j.url, location: loc, minExp: j.jobLevel || '', salary: sal, text: j.jobExcerpt || '' }],
       remote: true, contacts: [],
@@ -149,9 +149,9 @@ export async function weWorkRemotely() {
       const region = tag('region') || 'Remote';
       out.push({
         name: company.trim(), domain: site ? domainFromUrl(site) : null, website: site, one_liner: null,
-        long_description: stripHtml(desc).slice(0, 3000), team_size: null,
+        long_description: stripHtml(desc).slice(0, 6000), team_size: null,
         location: `Remote (${region})`, tags: [tag('category')], sources: ['weworkremotely'], source_urls: [link],
-        jobs: [{ title: role, url: link, location: `Remote (${region})`, minExp: '', salary: '', text: stripHtml(desc).slice(0, 1500) }],
+        jobs: [{ title: role, url: link, location: `Remote (${region})`, minExp: '', salary: '', text: stripHtml(desc).slice(0, 5000) }],
         remote: true, contacts: [],
       });
     }
@@ -164,12 +164,12 @@ export async function weWorkRemotely() {
 export async function workingNomads() {
   const data = await cached('workingnomads', 12, () => http('https://www.workingnomads.com/api/exposed_jobs/')).catch(() => []);
   const out = (data || []).filter((j) => /development|engineering|data/i.test(j.category_name || '') && isEngRole(j.title)).map((j) => {
-    const loc = `Remote (${j.location || 'Anywhere'})`;
+    const loc = j.location ? `Remote (${j.location})` : 'Remote';
     return {
       name: String(j.company_name || '').trim(), domain: null, website: null, one_liner: null,
-      long_description: stripHtml(j.description || '').slice(0, 3000) + ' ' + (j.tags || ''), team_size: null,
+      long_description: stripHtml(j.description || '').slice(0, 6000) + ' ' + (j.tags || ''), team_size: null,
       location: loc, tags: String(j.tags || '').split(',').map((s) => s.trim()).filter(Boolean), sources: ['workingnomads'], source_urls: [j.url],
-      jobs: [{ title: j.title, url: j.url, location: loc, minExp: '', salary: '', text: stripHtml(j.description || '').slice(0, 1500) }],
+      jobs: [{ title: j.title, url: j.url, location: loc, minExp: '', salary: '', text: stripHtml(j.description || '').slice(0, 5000) }],
       remote: true, contacts: [],
     };
   }).filter((c) => c.name);
