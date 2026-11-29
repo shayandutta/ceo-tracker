@@ -15,6 +15,7 @@ import { remoteOk, remotive, guessDomain, himalayas, jobicy, weWorkRemotely, wor
 import { atsJobs, atsFromLinks, atsLinks } from './sources/ats.js';
 import { apolloDiscover, apolloFoundersAt, apolloEnrich, apolloBlocked } from './sources/apollo.js';
 import { productHunt } from './sources/producthunt.js';
+import { launchHn, speedrun, formD } from './sources/founders.js';
 import { hunterFind, patternGuess } from './emails.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -102,6 +103,9 @@ async function main() {
   await grab('workingnomads', workingNomads);
   await grab('arbeitnow', arbeitnow);
   await grab('producthunt', () => productHunt());
+  await grab('launchhn', () => launchHn());
+  await grab('speedrun', speedrun);
+  await grab('formd', () => formD());
 
   // ---- 2. Give board companies a domain, then merge duplicates across sources
   const noDomain = collected.filter((c) => !c.domain);
@@ -110,7 +114,8 @@ async function main() {
   await pool(uniqueNames, 4, async (n) => { const d = await guessDomain(n); if (d) nameToDomain.set(n, d); });
   for (const c of noDomain) { const d = nameToDomain.get(c.name); if (d && !isGenericDomain(d)) { c.domain = d; c.website = `https://${d}`; } }
   // Launches carry no remote/pay info: read their job board before the hard filters decide.
-  await atsJobs(collected.filter((c) => c.sources.includes('producthunt') && c.domain), 120);
+  const FOUNDER_FIRST = ['producthunt', 'launchhn', 'speedrun', 'formd'];
+  await atsJobs(collected.filter((c) => c.sources.some((x) => FOUNDER_FIRST.includes(x)) && c.domain), Number(process.env.FOUNDER_ATS_PROBES || 300));
 
   const byKey = new Map();
   const nameIndex = new Map();
@@ -124,6 +129,7 @@ async function main() {
     cur.source_urls = [...new Set([...(cur.source_urls || []), ...(c.source_urls || [])])];
     cur.jobs = [...(cur.jobs || []), ...(c.jobs || [])];
     cur.contacts = [...(cur.contacts || []), ...(c.contacts || [])];
+    if (!cur._founders?.length && c._founders?.length) cur._founders = c._founders;
     for (const f of ['domain', 'website', 'one_liner', 'team_size', 'stage', 'batch', 'location', '_yc_slug', 'salary_hint', 'founded', 'funding_total', 'funding_stage']) cur[f] = cur[f] ?? c[f];
     cur.regions = [...new Set([...(cur.regions || []), ...(c.regions || [])])];
     cur.remote_open = cur.remote_open || c.remote_open;
