@@ -46,7 +46,9 @@ const RULES = `How to write each draft:
   'If this isn't relevant, just reply "no" and I won't email again.' as the last line.
 - If a role fits (jobs with fit "good" or "ok"), name it once. When the job has a description, pick the 2-3
   requirements it stresses most and answer each with matching proof from the profile (skill, project, result).
-  Skip requirements the profile can't back; never claim them.
+  Skip requirements the profile can't back; never claim them. If only senior roles are posted (staff, principal,
+  lead, 5+ years), don't name them or explain the gap: pitch a junior/early-engineer fit for the product instead.
+- Never write "Hi there". With no first name for the contact, greet "Hi <Company> team".
 - LinkedIn, for each person in lead.linkedin (founders / CEO / CTO): a connection note of at most 200 characters
   (LinkedIn's limit), addressed by first name, one concrete link between their product and the owner's work, no
   links. Then a follow-up message for after they accept: 60-110 words, the same angle plus the resume link and an
