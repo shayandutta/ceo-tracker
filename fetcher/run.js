@@ -9,11 +9,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { http, log, pool, companyKey, normName, splitName, isGenericDomain } from './lib.js';
 import { evaluate } from './score.js';
-import { ycCompanies, enrichYc } from './sources/yc.js';
+import { ycCompanies, enrichYc, ycJobBoard, ycJobTexts } from './sources/yc.js';
 import { hnCompanies } from './sources/hn.js';
-import { remoteOk, remotive, guessDomain, himalayas, jobicy, weWorkRemotely, workingNomads } from './sources/boards.js';
-import { atsJobs } from './sources/ats.js';
-import { apolloDiscover, apolloFoundersAt, apolloEnrich } from './sources/apollo.js';
+import { remoteOk, remotive, guessDomain, himalayas, jobicy, weWorkRemotely, workingNomads, arbeitnow } from './sources/boards.js';
+import { atsJobs, atsFromLinks, atsLinks } from './sources/ats.js';
+import { apolloDiscover, apolloFoundersAt, apolloEnrich, apolloBlocked } from './sources/apollo.js';
+import { productHunt } from './sources/producthunt.js';
 import { hunterFind, patternGuess } from './emails.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -32,14 +33,15 @@ try {
 const { WORKER_URL, INGEST_TOKEN, APOLLO_API_KEY, HUNTER_API_KEY } = process.env;
 const LIMITS = {
   ycPages: Number(process.env.YC_PAGES || 250), // YC company pages to read per run (cached a week)
-  atsProbes: Number(process.env.ATS_PROBES || 60),
+  atsProbes: Number(process.env.ATS_PROBES || 250), // companies with no job list: probe their Ashby/Greenhouse/Lever/Workable board (cached 3 days)
+  ycJobTexts: Number(process.env.YC_JOB_TEXTS || 200), // YC job descriptions read for leads whose region is not stated (cached a week)
   contactLookups: Number(process.env.CONTACT_LOOKUPS || 150),
   domainGuesses: Number(process.env.DOMAIN_GUESSES || 250),
 };
 
 const DEFAULT_CFG = {
   max_team_size: 50, pick_max_team: 25, target_locations: ['Remote', 'India'], needs_visa: true, keywords_extra: [],
-  remote_only: true, my_country: 'India', min_salary_usd: 25000, require_money_signal: true,
+  remote_only: true, my_country: 'India', min_salary_usd: 14400, require_money_signal: false,
   exclude_domains: [], exclude_companies: [], apollo_credits_left: 0, hunter_credits_left: 0,
 };
 
@@ -90,6 +92,7 @@ async function main() {
     catch (e) { stats.sources[name] = `error: ${e.message}`; log(`${name} failed: ${e.message}`); }
   };
   await grab('yc', ycCompanies);
+  await grab('ycjobs', () => ycJobBoard(cfg.my_country || 'India'));
   await grab('hn', () => hnCompanies({ threads: 2 }));
   await grab('remoteok', remoteOk);
   await grab('remotive', remotive);
@@ -97,6 +100,8 @@ async function main() {
   await grab('jobicy', jobicy);
   await grab('weworkremotely', weWorkRemotely);
   await grab('workingnomads', workingNomads);
+  await grab('arbeitnow', arbeitnow);
+  await grab('producthunt', () => productHunt());
 
   // ---- 2. Give board companies a domain, then merge duplicates across sources
   const noDomain = collected.filter((c) => !c.domain);
@@ -104,6 +109,8 @@ async function main() {
   const nameToDomain = new Map();
   await pool(uniqueNames, 4, async (n) => { const d = await guessDomain(n); if (d) nameToDomain.set(n, d); });
   for (const c of noDomain) { const d = nameToDomain.get(c.name); if (d && !isGenericDomain(d)) { c.domain = d; c.website = `https://${d}`; } }
+  // Launches carry no remote/pay info: read their job board before the hard filters decide.
+  await atsJobs(collected.filter((c) => c.sources.includes('producthunt') && c.domain), 120);
 
   const byKey = new Map();
   const nameIndex = new Map();
@@ -143,7 +150,11 @@ async function main() {
 
   // ---- 3. Details: YC pages (founders + jobs with salary/experience), then ATS boards for the rest
   await enrichYc(companies.filter((c) => c._yc_slug), LIMITS.ycPages);
-  await atsJobs(companies.filter((c) => c.domain && !c._yc_slug), LIMITS.atsProbes);
+  // YC companies whose page listed no jobs get probed too: a board gives real job locations and descriptions.
+  await atsJobs(companies.filter((c) => c.domain || atsLinks(c).length), LIMITS.atsProbes);
+  await atsFromLinks(companies, 80);
+  // Region not stated: read the YC job descriptions so score.js can find "US only" / "open to India".
+  await ycJobTexts(companies.filter((c) => evaluate(c, cfg).remote === 'maybe'), LIMITS.ycJobTexts);
   companies = companies.filter((c) => { const e = pre(c); c._pre = e.score || 0; return e.keep; });
   companies.sort((a, b) => b._pre - a._pre);
   log(`after details: ${companies.length} companies left. dropped: ${Object.entries(why).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`);
@@ -161,21 +172,21 @@ async function main() {
     if (known.has(c.key)) continue;
     if ((c.contacts || []).some((p) => p.email_confidence >= 60)) { stats.emails.posted++; continue; }
     if (!c.domain) continue;
-    lookups++;
 
     let founders = (c._founders || []).filter((f) => f.first);
-    if (!founders.length && APOLLO_API_KEY && apolloFounderSearches < 200) {
+    if (!founders.length && APOLLO_API_KEY && apolloFounderSearches < 200 && !apolloBlocked('/mixed_people/api_search')) {
       apolloFounderSearches++;
       founders = (await apolloFoundersAt(APOLLO_API_KEY, c.domain)).map((p) => ({ first: p.first_name, last: null, title: p.title, apollo_id: p.apollo_id }));
     }
     founders.sort((a, b) => (/ceo/i.test(b.title) ? 1 : 0) - (/ceo/i.test(a.title) ? 1 : 0));
     const f = founders[0];
     if (!f) continue;
+    lookups++; // count only companies with a founder to look up
 
     let found = null;
-    if (APOLLO_API_KEY && apolloLeft > 0 && apolloTopUsed < apolloForTop) {
+    if (APOLLO_API_KEY && apolloLeft > 0 && apolloTopUsed < apolloForTop && !apolloBlocked()) {
       const r = await apolloEnrich(APOLLO_API_KEY, f.apollo_id ? { id: f.apollo_id } : { first_name: f.first, last_name: f.last, domain: c.domain, organization_name: c.name });
-      apolloLeft--; apolloTopUsed++; stats.apollo_credits++;
+      if (!apolloBlocked()) { apolloLeft--; apolloTopUsed++; stats.apollo_credits++; }
       if (r?.org) { c.funding_total = c.funding_total || r.org.funding_total; c.funding_stage = c.funding_stage || r.org.funding_stage; c.team_size = c.team_size || r.org.team_size; }
       if (r?.email) { found = { email: r.email, confidence: r.email_status === 'verified' ? 92 : 72, source: 'apollo', linkedin: r.linkedin, last: r.last_name }; stats.emails.apollo++; }
     }
@@ -197,13 +208,14 @@ async function main() {
   }
 
   // ---- 5. Apollo discovery: founders of small companies hiring engineers (not on YC/HN)
-  if (APOLLO_API_KEY && apolloLeft > 0) {
+  if (APOLLO_API_KEY && apolloLeft > 0 && !apolloBlocked() && !apolloBlocked('/mixed_people/api_search')) {
     const { people } = await apolloDiscover(APOLLO_API_KEY, { pages: 2 });
     const haveNames = new Set(companies.map((c) => normName(c.name)));
     for (const p of people) {
       if (apolloLeft <= 0) break;
       if (haveNames.has(normName(p.org_name))) continue;
       const r = await apolloEnrich(APOLLO_API_KEY, { id: p.apollo_id });
+      if (apolloBlocked()) break;
       apolloLeft--; stats.apollo_credits++;
       if (!r?.email || !r.org.domain) continue;
       const c = {

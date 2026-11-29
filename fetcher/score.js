@@ -4,7 +4,7 @@
 // Preferences never drop a lead. They are tags (`prefs`) plus one `pick` flag that the app can filter on:
 //   pick = clearly open to your country + small team (<= pick_max_team, or unknown with no sign of a big
 //   company) + no long interview process
-import { jobFit, parseSalary, techFit, remoteFit, parseFunding, hiringProcess, companySize } from './lib.js';
+import { jobFit, parseSalary, techFit, remoteFit, regionFromText, parseFunding, hiringProcess, companySize } from './lib.js';
 
 const fmtMoney = (v) => (v >= 1e9 ? `$${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `$${Math.round(v / 1e6)}M` : `$${Math.round(v / 1e3)}k`);
 
@@ -45,8 +45,22 @@ export function evaluate(c, cfg) {
   if (cfg.remote_only !== false && (remote === 'none' || remote === 'restricted')) {
     return { keep: false, why: remote === 'restricted' ? 'remote only for other countries' : 'not remote' };
   }
-  if (remote === 'open') { score += 14; reasons.push(`remote, open to ${cfg.my_country || 'you'}`); }
+  // Region not stated in the location: read the job text for an explicit restriction or opening.
+  // Your country named in a hiring sentence beats a restriction ("US, Canada or India"); a generic
+  // "anywhere" does not ("work from anywhere ... must be authorized to work in the US").
+  const jobText = [c.long_description, ...eng.map((j) => j.text)].filter(Boolean).join('\n');
+  const rt = remote === 'open' || remote === 'maybe' ? regionFromText(jobText, cfg.my_country) : {};
+  let regionNote = null;
+  if (remote === 'maybe') {
+    if (rt.mine) { remote = 'open'; regionNote = `job text: "${rt.mine}"`; }
+    else if (rt.restricted) {
+      if (process.env.DEBUG_REGION) console.log('region-drop', c.name, '=>', rt.restricted);
+      if (cfg.remote_only !== false) return { keep: false, why: 'remote only for other countries (job text)' };
+    } else if (rt.open) { remote = 'open'; regionNote = `job text: "${rt.open}"`; }
+  }
+  if (remote === 'open') { score += 14; reasons.push(`remote, open to ${cfg.my_country || 'you'}${regionNote ? ` (${regionNote})` : ''}`); }
   else if (remote === 'maybe') { score += 6; reasons.push('remote, region not stated'); }
+  if (rt.tz) { score -= 4; reasons.push(`needs time-zone overlap ("${rt.tz}")`); }
 
   // ---- Hiring process: experience and real work over many interview rounds
   const proc = hiringProcess([c.long_description, ...eng.map((j) => j.text)].filter(Boolean).join('\n'));
@@ -91,6 +105,7 @@ export function evaluate(c, cfg) {
   const payroll = teamSize && teamSize >= 8;
   if (cfg.require_money_signal !== false && !pay && !fundPts && !payroll) return { keep: false, why: 'no sign of funding or pay' };
   if (payroll && !pay && !fundPts) { score += 4; reasons.push(`${teamSize} people on payroll`); }
+  else if (!pay && !fundPts && !payroll) reasons.push('no funding info yet (early or bootstrapped)');
 
   // ---- Role fit for your level
   if (good.length) { score += 15; reasons.push(`${good.length} role${good.length > 1 ? 's' : ''} open to 1-2 yrs`); }
@@ -132,6 +147,7 @@ export function evaluate(c, cfg) {
     big: bigSign || null,
     short_process: proc.light || null,
     long_process: proc.heavy || null,
+    timezone: rt.tz || null,
   };
   const pick = prefs.india && small && !bigSign && !proc.heavy;
   return {
@@ -144,7 +160,8 @@ export function evaluate(c, cfg) {
     jobs: jobs
       .sort((a, b) => ({ good: 0, ok: 1, poor: 2, other: 3 })[a.fit] - ({ good: 0, ok: 1, poor: 2, other: 3 })[b.fit])
       .slice(0, 8)
-      .map(({ text: _t, ...j }) => j),
+      // Keep a slice of each job description so drafts can match the exact requirements.
+      .map(({ text, ...j }) => (text ? { ...j, desc: String(text).replace(/\s+/g, ' ').slice(0, 1500) } : j)),
     salary_min: pay?.min ?? null,
     salary_max: pay?.max ?? null,
   };

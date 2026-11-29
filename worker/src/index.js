@@ -92,6 +92,7 @@ async function route(req, env, url) {
   if (p === '/api/me' && m === 'GET') return json({ email: session?.email || null, name: session?.name || null, picture: session?.picture || null, via: session ? 'google' : 'key' });
 
   if (p === '/api/summary' && m === 'GET') return json(await summary(env));
+  if (p === '/api/stats' && m === 'GET') return json(await stats(env));
   if (p === '/api/queue' && m === 'GET') return json(await queue(env, url));
   if (p === '/api/leads' && m === 'GET') return json(await leads(env, url));
   if (p === '/api/replies' && m === 'GET') return json(await replies(env));
@@ -380,6 +381,82 @@ async function summary(env) {
   };
 }
 
+// Weekly summary and reply rates. "Emailed" counts the same statuses as summary().contacted.
+// Five reads in one D1 batch; weeks are Monday-start ISO weeks in UTC.
+const CONTACTED = "('sent','followed_up','replied','bounced')";
+async function stats(env) {
+  const db = env.DB;
+  const weeks = 8;
+  const monday = (d) => { const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x; };
+  const first = monday(new Date());
+  first.setUTCDate(first.getUTCDate() - 7 * (weeks - 1));
+  const since = first.toISOString();
+  const wk = (col) => `date(${col}, '-6 days', 'weekday 1')`; // Monday of the week that contains col
+  const [tot, waits, splits, series, bySource] = await db.batch([
+    db.prepare(`SELECT
+        (SELECT COUNT(*) FROM companies) AS tracked,
+        (SELECT COUNT(DISTINCT company_id) FROM contacts WHERE email IS NOT NULL) AS with_email,
+        COUNT(*) AS outreach,
+        COALESCE(SUM(status <> 'queued'), 0) AS reviewed,
+        COALESCE(SUM(status IN ${CONTACTED}), 0) AS emailed,
+        COALESCE(SUM(status = 'replied'), 0) AS replied,
+        COALESCE(SUM(status = 'bounced'), 0) AS bounced,
+        COALESCE(SUM(status IN ${CONTACTED} AND followup_at IS NOT NULL), 0) AS followups
+      FROM outreach`),
+    db.prepare(`SELECT julianday(replied_at) - julianday(sent_at) AS d FROM outreach
+      WHERE status = 'replied' AND replied_at IS NOT NULL AND sent_at IS NOT NULL ORDER BY d`),
+    db.prepare(`SELECT c.pick AS pick, (o.drafted_at IS NOT NULL) AS tailored, COUNT(*) AS emailed, SUM(o.status = 'replied') AS replied
+      FROM outreach o JOIN companies c ON c.id = o.company_id WHERE o.status IN ${CONTACTED} GROUP BY 1, 2`),
+    db.prepare(`SELECT 'sent' AS k, ${wk('sent_at')} AS w, COUNT(*) AS n, SUM(status = 'bounced') AS b FROM outreach WHERE sent_at >= ?1 GROUP BY w
+      UNION ALL
+      SELECT 'replied', ${wk('replied_at')}, COUNT(*), 0 FROM outreach WHERE status = 'replied' AND replied_at >= ?1 GROUP BY 2`).bind(since),
+    db.prepare(`SELECT j.value AS source, COUNT(*) AS leads,
+        SUM(o.status IN ${CONTACTED}) AS emailed, SUM(o.status = 'replied') AS replied
+      FROM companies c JOIN json_each(CASE WHEN json_valid(c.sources) THEN c.sources ELSE '[]' END) j
+      LEFT JOIN outreach o ON o.company_id = c.id
+      GROUP BY j.value ORDER BY emailed DESC, leads DESC LIMIT 20`),
+  ]);
+  const t = tot.results[0] || {};
+  const rate = (r, e) => (e ? r / e : null);
+  const days = waits.results.map((r) => r.d).filter((d) => d >= 0);
+  const round1 = (x) => (x === null ? null : Math.round(x * 10) / 10);
+  const median = days.length ? (days.length % 2 ? days[(days.length - 1) / 2] : (days[days.length / 2 - 1] + days[days.length / 2]) / 2) : null;
+  const avg = days.length ? days.reduce((a, b) => a + b, 0) / days.length : null;
+
+  const group = (pred) => {
+    const rows = splits.results.filter(pred);
+    const emailed = rows.reduce((a, r) => a + r.emailed, 0);
+    const replied = rows.reduce((a, r) => a + (r.replied || 0), 0);
+    return { emailed, replied, reply_rate: rate(replied, emailed) };
+  };
+
+  const byWeek = new Map();
+  for (let i = 0; i < weeks; i++) {
+    const d = new Date(first); d.setUTCDate(d.getUTCDate() + 7 * i);
+    const key = d.toISOString().slice(0, 10);
+    byWeek.set(key, { week: key, sent: 0, replied: 0, bounced: 0 });
+  }
+  for (const r of series.results) {
+    const w = byWeek.get(r.w);
+    if (!w) continue;
+    if (r.k === 'sent') { w.sent = r.n; w.bounced = r.b || 0; } else w.replied = r.n;
+  }
+
+  return {
+    totals: {
+      emailed: t.emailed || 0, replied: t.replied || 0, bounced: t.bounced || 0, followups: t.followups || 0,
+      reply_rate: rate(t.replied || 0, t.emailed || 0), bounce_rate: rate(t.bounced || 0, t.emailed || 0),
+      days_to_reply: { median: round1(median), average: round1(avg), n: days.length },
+    },
+    weekly: [...byWeek.values()],
+    by_source: bySource.results.map((r) => ({ source: r.source, leads: r.leads, emailed: r.emailed || 0, replied: r.replied || 0, reply_rate: rate(r.replied || 0, r.emailed || 0) })),
+    picks: { picks: group((r) => r.pick === 1), others: group((r) => r.pick !== 1) },
+    drafts: { tailored: group((r) => r.tailored === 1), template: group((r) => r.tailored !== 1) },
+    funnel: { tracked: t.tracked || 0, with_email: t.with_email || 0, reviewed: t.reviewed || 0, emailed: t.emailed || 0, replied: t.replied || 0 },
+    since,
+  };
+}
+
 async function queue(env, url) {
   const s = await loadSettings(env.DB);
   const min = Number(url.searchParams.get('min_score') ?? s.min_score) || 0;
@@ -465,7 +542,7 @@ function draftView(r, s, people) {
     company_id: r.company_id, name: r.name, website: r.website, domain: r.domain, one_liner: r.one_liner,
     about: r.about, tags: parse(r.tags, []).slice(0, 12), batch: r.batch, team_size: r.team_size, stage: r.stage,
     location: r.location, hq: r.hq, pick: Boolean(r.pick), score: r.score, score_reasons: parse(r.score_reasons, []),
-    jobs: parse(r.jobs, []).filter((j) => j.fit !== 'other').slice(0, 5).map((j) => ({ title: j.title, fit: j.fit, salary: j.salary, location: j.location, url: j.url })),
+    jobs: parse(r.jobs, []).filter((j) => j.fit !== 'other').slice(0, 5).map((j) => ({ title: j.title, fit: j.fit, salary: j.salary, location: j.location, url: j.url, min_exp: j.minExp ?? null, description: j.desc || null })),
     email: r.outreach_id && contact ? {
       outreach_id: r.outreach_id, status: r.status, to: contact, drafted_at: r.drafted_at, angle: r.draft_angle,
       current: renderEmail(s, r, contact, { subject: r.o_subject, body: r.o_body }),

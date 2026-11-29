@@ -15,7 +15,7 @@ GitHub Actions (daily, free)            Cloudflare Worker (free)                
 ## What gets kept
 A company is kept only if all of these are true (each can be changed in Setup):
 1. **AI or software.**
-2. **Remote, and open to your country.** "Remote (US)" or "SF / Remote" is dropped. Plain "Remote" is kept but marked *region not stated*.
+2. **Remote, and open to your country.** "Remote (US)" or "SF / Remote" is dropped. Plain "Remote" is kept but marked *region not stated*, unless the job description says more: "US only", "must be based in the EU" or "authorized to work in the US" drops it; "open to candidates in India", "APAC", "IST" or "work from anywhere in the world" marks it open to you; "overlap with EST" ranks it a little lower.
 3. **It can pay.** There's a posted salary above your minimum, funding evidence (amount raised, stage, named investors, YC or Apollo data), or 8+ people on the team.
 
 **My picks** (★ in Review and Leads) is a filter on top, nothing is dropped: clearly open to your country, a team of
@@ -32,8 +32,11 @@ Ranking after that: pay, funding, roles open to 1–2 years, short work-based hi
 | HN "Who is hiring" (last 2 months) | Posts written by the company, often with a direct email and salary | Free |
 | Himalayas (search limited to jobs open to your country) | Remote roles with pay, seniority and country limits | Free |
 | Remote OK, Remotive, Jobicy, We Work Remotely, Working Nomads | Remote engineering jobs, many with salaries | Free |
-| Ashby / Greenhouse / Lever boards | Open roles (Ashby often includes pay) | Free |
-| Apollo | Founder search (free), email reveal (~1 credit), discovery of small companies hiring engineers | Free plan credits |
+| YC job board (remote + India listings) | YC engineering roles with location, pay and experience; job descriptions are read for leads whose region isn't stated | Free |
+| Arbeitnow (public API) | Remote engineering jobs, mostly European companies | Free |
+| Ashby / Greenhouse / Lever / Workable / Recruitee boards | Open roles with full descriptions and per-job locations (Ashby often includes pay). Probed for kept companies with no job list, and read from board links found in posts | Free |
+| Product Hunt (official API, optional) | Recent AI / developer-tool launches; only kept if their job board shows a remote engineering role. Needs `PRODUCT_HUNT_TOKEN` | Free |
+| Apollo | Founder search, email reveal (~1 credit), discovery of small companies hiring engineers. The free plan blocks these API endpoints (403), so it needs a paid plan | Paid plan |
 | Hunter | Email finder fallback | 25 free a month |
 | first@domain + MX check | Last-resort guess for 2–30 person teams (marked "Guessed") | Free |
 

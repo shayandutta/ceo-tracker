@@ -31,8 +31,8 @@ export const DEFAULTS = {
   pick_max_team: 25,
   remote_only: true, // only roles you can do remotely from my_country
   my_country: 'India',
-  min_salary_usd: 25000, // drop roles whose posted pay is below this (USD/yr)
-  require_money_signal: true, // drop companies with no posted pay, no funding evidence and under 8 people
+  min_salary_usd: 14400, // drop roles whose posted pay is below this (USD/yr); 14400 = ₹1 lakh/month
+  require_money_signal: false, // when true: drop companies with no posted pay, no funding evidence and under 8 people
   target_locations: ['Remote', 'India'],
   needs_visa: true,
   years_experience: '1.5 years',

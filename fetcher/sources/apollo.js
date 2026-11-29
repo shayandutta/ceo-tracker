@@ -14,13 +14,22 @@ function qs(params) {
   return u.toString();
 }
 
+// Apollo's free plan answers 403 API_INACCESSIBLE for people search and people/match, even with a master key.
+// After the first 401/403 we stop calling Apollo for the rest of the run (no wasted calls, no credits counted).
+const denied = new Set();
+export const apolloBlocked = (path = '/people/match') => denied.has(path);
+
 async function call(key, path, params) {
+  if (denied.has(path)) { const e = new Error(`apollo ${path} not available on this plan`); e.status = 403; throw e; }
   await sleep(250); // stay well under 600 calls/hour
   return http(`${API}${path}?${qs(params)}`, {
     method: 'POST',
     headers: { 'x-api-key': key, 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
     body: '{}',
     retries: 1,
+  }).catch((e) => {
+    if (e.status === 401 || e.status === 403) { denied.add(path); log(`apollo: ${path} returned ${e.status}, not calling it again this run (${String(e.body || '').match(/"error":"([^"]{0,120})/)?.[1] || 'no access'})`); }
+    throw e;
   });
 }
 
@@ -58,8 +67,8 @@ export async function apolloDiscover(key, { pages = 3, locations = [] } = {}) {
         }
         if (!r.people?.length) break;
       } catch (e) {
-        log(`apollo search failed: ${e.message} ${e.body || ''}`);
         if (e.status === 401 || e.status === 403) return { people: out, blocked: true };
+        log(`apollo search failed: ${e.message} ${e.body || ''}`);
         break;
       }
     }
@@ -113,7 +122,7 @@ export async function apolloEnrich(key, params) {
       },
     };
   } catch (e) {
-    log(`apollo enrich failed: ${e.message}`);
+    if (!denied.has('/people/match')) log(`apollo enrich failed: ${e.message}`);
     return null;
   }
 }

@@ -100,22 +100,27 @@ export function parseSalary(text) {
   const t = decodeEntities(String(text || '')).replace(/,(?=\d{3})/g, '');
   const period = /per hour|\/\s?h(ou)?r\b|hourly/i.test(t) ? 2080 : /per month|\/\s?mo(nth)?\b|monthly/i.test(t) ? 12 : 1;
   let best = null;
-  const consider = (lo, hi, cur, unit) => {
+  const consider = (lo, hi, cur, unit, monthly) => {
     let mult = period;
-    if (/lpa|lakh|lac/i.test(unit)) { mult = 100000; cur = 'inr'; }
+    // LPA is always yearly; "1.5 lakh per month" is monthly.
+    if (/lpa/i.test(unit)) { mult = 100000; cur = 'inr'; }
+    else if (/lakh|lac/i.test(unit)) { mult = 100000 * (monthly || period === 12 ? 12 : 1); cur = 'inr'; }
     else if (/k/i.test(unit)) mult *= 1000;
     else if (/m\b|mn/i.test(unit) && cur === 'inr') mult = 1e6;
     const fx = FX[String(cur || '$').toLowerCase()] ?? 1;
     const min = Math.round(lo * mult * fx);
     const max = Math.round((hi || lo) * mult * fx);
-    if (max < 15000 || max > 1500000) return;
+    if (max < 5000 || max > 1500000) return; // Indian startup pay (e.g. 12 LPA = $14.4k) must survive
     if (!best || max > best.max) best = { min, max };
   };
   // $120k - $160k, €80K–100K, USD 120,000 - 150,000
   const re = /(usd|eur|gbp|inr|cad|aud|sgd|chf|\$|€|£|₹)\s?(\d{1,7}(?:\.\d+)?)\s?(k|lpa|lakhs?|lacs?)?\s*(?:-|–|—|to)\s*(?:usd|eur|gbp|inr|\$|€|£|₹)?\s?(\d{1,7}(?:\.\d+)?)\s?(k|lpa|lakhs?|lacs?)?/gi;
   for (const m of t.matchAll(re)) consider(Number(m[2]), Number(m[4]), m[1], m[5] || m[3] || '');
   // 20-30 LPA / 25 LPA
-  for (const m of t.matchAll(/(\d{1,3}(?:\.\d+)?)\s*(?:-|–|to)?\s*(\d{1,3}(?:\.\d+)?)?\s*(lpa|lakhs?|lacs?)\b/gi)) consider(Number(m[1]), Number(m[2] || m[1]), 'inr', 'lpa');
+  for (const m of t.matchAll(/(\d{1,3}(?:\.\d+)?)\s*(?:-|–|to)?\s*(\d{1,3}(?:\.\d+)?)?\s*(lpa|lakhs?|lacs?)\b(.{0,20})/gi)) {
+    const monthly = !/lpa/i.test(m[3]) && /month|\/\s?mo\b|pm\b/i.test(m[4]);
+    consider(Number(m[1]), Number(m[2] || m[1]), 'inr', m[3], monthly);
+  }
   // single: $150k
   for (const m of t.matchAll(/(\$|€|£)\s?(\d{2,3}(?:\.\d+)?)\s?k\b/gi)) consider(Number(m[2]), null, m[1], 'k');
   return best;
@@ -190,6 +195,94 @@ export function remoteFit(locations, myCountry = 'India') {
   }
   const fit = open ? 'open' : maybe ? 'maybe' : restricted ? 'restricted' : remote ? 'maybe' : 'none';
   return fit;
+}
+
+// ---------- region from the job text, for leads whose location only says "Remote" ----------
+// Reads explicit phrases only. It never turns silence into "worldwide": no match means "region not stated".
+//   restricted: "US only", "must be based in the EU", "authorized to work in the United States",
+//               "remote within Canada", "anywhere in the US", "must be in US time zones"
+//   tz:         "overlap with EST", "US business hours", "aligned with Pacific time" (kept, ranked lower)
+//   mine:       your country / APAC / Asia / IST named in a hiring sentence ("open to candidates in India")
+//   open:       "work from anywhere in the world", "remote (worldwide)", "regardless of location", "hire globally"
+//               (a bare "work from anywhere" is not enough: US companies use it as a perk line)
+// Abbreviations are expanded case-sensitively first, so "US" is a place but "us" stays a pronoun and the
+// German "ist" never reads as India Standard Time.
+const PLACES = '(?:the )?(?:united states|usa|america|north america|americas|canada|united kingdom|great britain|britain|england|europe|european union|european economic area|eea|emea|latam|latin america|south america|central america|germany|france|spain|italy|netherlands|belgium|poland|portugal|ireland|switzerland|austria|sweden|denmark|norway|finland|australia|new zealand|brazil|mexico|argentina|colombia|chile|israel|japan|singapore|the states|dach|nordics|cet zone)';
+const P_ONLY = new RegExp(`\\b${PLACES}[- ](?:only|based only|residents only|citizens only)\\b|\\b(?:only|exclusively|solely)\\s+(?:open\\s+to\\s+(?:candidates|applicants|people|residents)\\s+)?(?:in|within|from|based in|located in|residing in)\\s+${PLACES}\\b`, 'gi');
+const P_MUST = new RegExp(`\\b(?:must|should|need to|needs to|required to|have to|has to|will need to|is required to|are required to)\\b[^.\\n;]{0,40}?\\b(?:located|based|reside|residing|resident|residents|live|living|work from|working from|be in|be within)\\b[^.\\n;]{0,20}?\\b${PLACES}\\b`, 'gi');
+const P_AUTH = new RegExp(`\\b(?:authori[sz]ed|authori[sz]ation|eligible|eligibility|legally (?:able|allowed|permitted|entitled)|right|permit(?:ted)?) to work\\b[^.\\n;]{0,25}?\\b(?:in|for|within)\\s+${PLACES}\\b|\\b${PLACES} (?:work authori[sz]ation|work permit|citizens?(?:hip)?|green card|permanent residen(?:ts?|cy))\\b|\\b(?:active )?(?:security|secret|top secret) clearance\\b`, 'gi');
+const P_REMOTE_IN = new RegExp(`\\b(?:remote|work from home|wfh|telecommut\\w*|anywhere)\\s*(?:\\(|-|–|—|:|,|\\|)?\\s*(?:in|within|across|throughout|from|based in)?\\s*\\b${PLACES}\\b|\\b${PLACES}[- ](?:remote|based (?:candidates|applicants|remote|role|position|team members|engineers))\\b|\\b(?:candidates|applicants|engineers|you)\\b[^.\\n;]{0,15}?\\b(?:based|located|residing|living)\\s+(?:in|within)\\s+${PLACES}\\b`, 'gi');
+const P_TZ_HARD = new RegExp(`\\b(?:located|based|reside|residing|live|living)\\s+(?:in|within)\\s+(?:a |an |one of the )?(?:${PLACES}|eastern|pacific|central|mountain)\\s+time ?zones?\\b`, 'gi');
+const P_TZ = new RegExp(`\\b(?:overlap\\w*|aligned?|within|during|in|across|compatible with|works?|working|available|online|core hours)\\b[^.\\n;]{0,40}?\\b(?:eastern time|pacific time|central time|mountain time|central european time|greenwich mean time|british summer time|utc ?[-−–] ?[3-9]|(?:${PLACES}) (?:time ?zones?|hours|business hours|working hours|work ?day))\\b|\\b(?:eastern time|pacific time|central time|central european time|(?:${PLACES}) time ?zones?) (?:overlap|hours|business hours|working hours)\\b`, 'gi');
+const GEN_OPEN = /\b(?:(?:work|working|live|living|join(?: us)?|hire|hiring|apply|candidates|applicants|engineers|team members|remote|based)\s+(?:from\s+)?(?:anywhere (?:in the world|on (?:earth|the planet))|worldwide|globally|around the world|any country|any time ?zone)|anywhere in the world|regardless of (?:your )?(?:location|country|time ?zone|where you live)|(?:remote|location)\s*[:(\-–,]\s*(?:anywhere|worldwide|global)|fully remote,? (?:anywhere|worldwide)|from any country|open to (?:candidates|applicants|people|talent) (?:from|in) (?:anywhere|any country|all countries|around the world))\b/gi;
+const NEG_BEFORE = /\b(?:no|not|never|without|don'?t|doesn'?t|won'?t|isn'?t|aren'?t|neither|nor|no need to|not required to|not necessary to)\b[^.\n;]{0,30}$/i;
+const EXCEPT_BEFORE = /\b(?:except|excluding|other than|outside(?: of)?|not (?:open|available|hiring) (?:to|in)|unable to hire (?:in|from)|cannot hire (?:in|from)|can'?t hire (?:in|from))\b[^.\n;]{0,40}$/i;
+const HIRE_CTX = /\b(remote|hire|hiring|candidates?|applicants?|based|located|location|from|team|time ?zones?|work from|anywhere|countries|regions?|open to|welcome|reside|residents?|eligible|apply|engineers)\b/i;
+
+function normRegionText(t) {
+  return String(t || '')
+    .replace(/\bU\.S\.A\.?|\bU\.S\.(?!\w)|\bUSA\b|\bUS\b/g, 'United States')
+    .replace(/\bU\.K\.(?!\w)|\bUK\b/g, 'United Kingdom')
+    .replace(/\bEU\b/g, 'European Union')
+    .replace(/\bIST\b/g, 'India Standard Time')
+    .replace(/\b(?:EST|EDT|ET)\b(?=\s*(?:\)|,|\.|;|\/|-|$|time|hours|zone|timezone|overlap|business))/gm, 'eastern time')
+    .replace(/\b(?:EST|EDT)\b/g, 'eastern time')
+    .replace(/\b(?:PST|PDT)\b/g, 'pacific time')
+    .replace(/\b(?:\d{1,2}(?::\d\d)?\s?(?:am|pm)?\s?)(?:ET)\b/gi, (m) => m.replace(/ET$/i, 'eastern time'))
+    .replace(/\b(?:\d{1,2}(?::\d\d)?\s?(?:am|pm)?\s?)(?:PT)\b/gi, (m) => m.replace(/PT$/i, 'pacific time'))
+    .replace(/\b(?:CST|CDT)\b/g, 'central time')
+    .replace(/\b(?:CET|CEST)\b/g, 'central european time')
+    .replace(/\bGMT\b(?!\s?[+−-])/g, 'greenwich mean time')
+    .replace(/\s+/g, ' ');
+}
+
+function firstHit(re, t, { negate = true } = {}) {
+  re.lastIndex = 0;
+  for (const m of t.matchAll(re)) {
+    const before = t.slice(Math.max(0, m.index - 50), m.index);
+    if (negate && NEG_BEFORE.test(before)) continue;
+    return m[0].trim().slice(0, 80);
+  }
+  return null;
+}
+
+export function regionFromText(text, myCountry = 'India') {
+  const t = normRegionText(text);
+  const none = { restricted: null, tz: null, mine: null, open: null };
+  if (!t.trim()) return none;
+  const country = String(myCountry || 'India').replace(/[^a-z ]/gi, '').toLowerCase();
+  const MINE = new RegExp(`\\b(${country}|apac|asia[- ]pacific|asia|south asia|india standard time|utc ?\\+ ?5:?30|gmt ?\\+ ?5:?30)\\b`, 'gi');
+
+  // Your country named in a hiring sentence ("Remote: US, Canada or India", "open to engineers in India")
+  let mine = null, excluded = null;
+  for (const m of t.matchAll(MINE)) {
+    const before = t.slice(Math.max(0, m.index - 60), m.index);
+    const after = t.slice(m.index + m[0].length, m.index + m[0].length + 40);
+    if (EXCEPT_BEFORE.test(before)) { excluded = excluded || t.slice(Math.max(0, m.index - 30), m.index + m[0].length).trim(); continue; }
+    if (NEG_BEFORE.test(before.slice(-30))) continue;
+    if (/^\s*(?:market|customers?|users?|clients?|office|subsidiary|headquarters|-?based (?:customers|clients|companies|businesses))\b/i.test(after)) continue;
+    if (/\b(customers?|clients?|users?|markets?|sell(?:ing)? (?:to|in)|expand(?:ing)? (?:to|into)|operations in|offices? in)\b[^.\n;]{0,30}$/i.test(before)) continue;
+    if (!HIRE_CTX.test(before.slice(-50) + ' ' + after)) continue;
+    mine = t.slice(Math.max(0, m.index - 30), m.index + m[0].length + 10).trim();
+    break;
+  }
+
+  // Generic "anywhere / worldwide", unless it is "anywhere in the US" or "worldwide except ..."
+  let open = null;
+  GEN_OPEN.lastIndex = 0;
+  for (const m of t.matchAll(GEN_OPEN)) {
+    const before = t.slice(Math.max(0, m.index - 50), m.index);
+    const after = t.slice(m.index + m[0].length, m.index + m[0].length + 60);
+    if (NEG_BEFORE.test(before)) continue;
+    if (new RegExp(`^\\s*(?:\\(|,|-)?\\s*(?:in|within|across|throughout|inside)\\s+${PLACES}\\b`, 'i').test(after)) continue;
+    if (/^\s*(?:\(|,|-)?\s*(?:except|excluding|but not|other than)\b/i.test(after)) continue;
+    open = m[0].trim();
+    break;
+  }
+
+  const restricted = excluded || firstHit(P_ONLY, t) || firstHit(P_MUST, t) || firstHit(P_AUTH, t) || firstHit(P_TZ_HARD, t) || firstHit(P_REMOTE_IN, t);
+  const tz = firstHit(P_TZ, t);
+  return { restricted, tz, mine, open };
 }
 
 // ---------- money: funding evidence in free text ----------

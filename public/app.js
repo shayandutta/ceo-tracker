@@ -28,7 +28,8 @@ function h(tag, props, ...kids) {
   }
   return el;
 }
-const mount = (...nodes) => { view.replaceChildren(...nodes); };
+// replaceChildren turns null/false into the text "null"/"false", so drop empty slots first.
+const mount = (...nodes) => { view.replaceChildren(...nodes.filter((n) => n !== null && n !== undefined && n !== false)); };
 
 // ---------- api ----------
 async function api(path, { method = 'GET', body } = {}) {
@@ -487,7 +488,8 @@ async function renderToday() {
       h('a', { class: 'stat', href: '#review' }, h('span', { class: 'v' }, waiting), h('span', { class: 'k' }, 'waiting for your review')),
       h('a', { class: 'stat', href: '#leads', onclick: () => { state.leadsFilter = 'approved'; } }, h('span', { class: 'v' }, approved), h('span', { class: 'k' }, 'approved, sending soon')),
       h('a', { class: 'stat', href: '#replies' }, h('span', { class: 'v' }, s.replies_total), h('span', { class: 'k' }, `replies · ${s.replies_week} this week`)),
-      h('div', { class: 'stat' }, h('span', { class: 'v' }, s.contacted ? `${Math.round(s.reply_rate * 100)}%` : '–'), h('span', { class: 'k' }, `reply rate · ${s.contacted} emailed`))),
+      h('a', { class: 'stat', href: '#stats' }, h('span', { class: 'v' }, s.contacted ? `${Math.round(s.reply_rate * 100)}%` : '–'), h('span', { class: 'k' }, `reply rate · ${s.contacted} emailed`))),
+    h('a', { class: 'see-stats small', href: '#stats' }, 'See stats: weekly sends, replies and reply rate by source →'),
     h('section', { class: 'actions-grid' },
       h('button', { class: 'btn', onclick: (e) => act(e.currentTarget, () => api('/api/run/send', { method: 'POST' }), (r) => r.sent || r.followups ? `Sent ${r.sent + r.followups} email` : (r.note || 'Nothing approved to send yet')).then(() => renderToday()) }, 'Send one now'),
       h('button', { class: 'btn', onclick: (e) => act(e.currentTarget, () => api('/api/run/replies', { method: 'POST' }), (r) => r.note || `Checked ${r.checked} threads, ${r.replied} new replies`).then(() => renderToday()) }, 'Check replies'),
@@ -622,6 +624,95 @@ async function renderLeads() {
   mount(h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, state.picks ? 'My picks · best match first' : 'Best match first'), h('h1', {}, 'Leads'))),
     h('div', { class: 'search' }, input), filterBar, listEl, more);
   await load(false);
+}
+
+// ---------- stats: weekly summary, reply rate by source, funnel ----------
+const SOURCE_NAMES = { yc: 'YC', hn: 'HN Who is hiring', remoteok: 'Remote OK', remotive: 'Remotive', himalayas: 'Himalayas', jobicy: 'Jobicy', weworkremotely: 'We Work Remotely', workingnomads: 'Working Nomads', apollo: 'Apollo', ashby: 'Ashby', greenhouse: 'Greenhouse', lever: 'Lever', clearbit: 'Clearbit', arbeitnow: 'Arbeitnow', workable: 'Workable', recruitee: 'Recruitee', producthunt: 'Product Hunt', ycjobs: 'YC jobs' };
+const srcName = (k) => SOURCE_NAMES[k] || String(k).replace(/^\w/, (c) => c.toUpperCase());
+const pctText = (r) => (r === null || r === undefined ? '–' : `${Math.round(r * 100)}%`);
+const weekLabel = (iso, short) => new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { month: short ? 'numeric' : 'short', day: 'numeric', timeZone: 'UTC' });
+
+async function renderStats() {
+  mount(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton', style: 'height:260px' }));
+  const st = await api('/api/stats');
+  const t = st.totals;
+  const sentAny = t.emailed > 0;
+  const d = t.days_to_reply;
+
+  // Weekly: three thin bars per week (sent, replied, bounced), one shared scale.
+  const max = Math.max(1, ...st.weekly.map((w) => Math.max(w.sent, w.replied, w.bounced)));
+  const weeklyActive = st.weekly.some((w) => w.sent || w.replied);
+  const bar = (cls, n, label) => h('i', { class: `wk-bar ${cls}`, style: `height:${n ? Math.max(4, Math.round((n / max) * 100)) : 0}%`, title: `${n} ${label}` });
+  const weekly = h('section', { class: 'panel stack' },
+    h('div', { class: 'row' }, h('h2', { class: 'section-title' }, 'Last 8 weeks'), h('span', { class: 'spacer' }),
+      h('span', { class: 'legend small' }, h('span', {}, h('i', { class: 'sw sent' }), 'Sent'), h('span', {}, h('i', { class: 'sw replied' }), 'Replied'), h('span', {}, h('i', { class: 'sw bounced' }), 'Bounced'))),
+    weeklyActive
+      ? [h('div', { class: 'wk-chart', role: 'img', 'aria-label': st.weekly.map((w) => `Week of ${weekLabel(w.week)}: ${w.sent} sent, ${w.replied} replied, ${w.bounced} bounced`).join('. ') },
+          st.weekly.map((w) => h('div', { class: 'wk', title: `Week of ${weekLabel(w.week)}: ${w.sent} sent · ${w.replied} replied · ${w.bounced} bounced` },
+            h('div', { class: 'wk-bars' }, bar('sent', w.sent, 'sent'), bar('replied', w.replied, 'replied'), bar('bounced', w.bounced, 'bounced')),
+            h('span', { class: 'wk-n num' }, w.sent || ''),
+            h('span', { class: 'wk-l' }, weekLabel(w.week, true))))),
+        h('details', { class: 'wk-table small' }, h('summary', {}, 'Show as a table'),
+          h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Week of'), h('th', {}, 'Sent'), h('th', {}, 'Replied'), h('th', {}, 'Bounced'))),
+            h('tbody', {}, st.weekly.slice().reverse().map((w) => h('tr', {}, h('td', {}, weekLabel(w.week)), h('td', { class: 'num' }, w.sent), h('td', { class: 'num' }, w.replied), h('td', { class: 'num' }, w.bounced)))))),]
+      : h('p', { class: 'muted', style: 'margin:0' }, 'No emails in the last 8 weeks. Each week gets a bar for sent, replied and bounced once sending starts.'));
+
+  // A labelled horizontal bar: name, track, and the numbers in text inks.
+  const hbar = (name, frac, right, sub) => h('div', { class: 'hbar' },
+    h('div', { class: 'hbar-top' }, h('span', { class: 'hbar-n' }, name), h('span', { class: 'hbar-v' }, right)),
+    h('div', { class: 'hbar-track' }, h('b', { style: `width:${Math.max(frac > 0 ? 2 : 0, Math.round(frac * 100))}%` })),
+    sub && h('span', { class: 'small muted' }, sub));
+
+  // Reply rate by source. Before anything is sent, show where the leads come from instead.
+  const srcs = st.by_source;
+  const leadMax = Math.max(1, ...srcs.map((r) => r.leads));
+  const sources = h('section', { class: 'panel stack' },
+    h('div', { class: 'row' }, h('h2', { class: 'section-title' }, sentAny ? 'Reply rate by source' : 'Leads by source'), h('span', { class: 'spacer' }),
+      h('span', { class: 'small muted' }, 'A startup found on two boards counts under both')),
+    !srcs.length ? h('p', { class: 'muted', style: 'margin:0' }, 'No leads yet. Sources show up after the first lead search.')
+      : sentAny
+        ? srcs.filter((r) => r.emailed).map((r) => hbar(srcName(r.source), r.reply_rate || 0, `${pctText(r.reply_rate)} · ${r.replied} of ${r.emailed}`, `${r.leads.toLocaleString()} leads found`))
+        : srcs.map((r) => hbar(srcName(r.source), r.leads / leadMax, r.leads.toLocaleString())),
+    sentAny && srcs.some((r) => !r.emailed) && h('p', { class: 'small muted', style: 'margin:0' },
+      `Not emailed yet: ${srcs.filter((r) => !r.emailed).map((r) => srcName(r.source)).join(', ')}.`));
+
+  // Picks vs others, tailored vs template.
+  const cmp = (title, a, b, hint) => h('section', { class: 'panel stack' },
+    h('h2', { class: 'section-title' }, title),
+    [a, b].map(([name, g]) => hbar(name, g.reply_rate || 0, g.emailed ? `${pctText(g.reply_rate)} · ${g.replied} of ${g.emailed}` : 'none sent')),
+    hint && h('p', { class: 'small muted', style: 'margin:0' }, hint));
+  const fewSent = t.emailed < 20;
+  const compare = h('div', { class: 'grid-2' },
+    cmp('My picks vs others', ['★ My picks', st.picks.picks], ['Other leads', st.picks.others]),
+    cmp('Tailored vs template', ['✎ Tailored drafts', st.drafts.tailored], ['Template emails', st.drafts.template]));
+
+  // Funnel: each step as a share of everything tracked, with the step-to-step rate.
+  const f = st.funnel;
+  const steps = [['Startups tracked', f.tracked], ['With an email', f.with_email], ['Reviewed by you', f.reviewed], ['Emailed', f.emailed], ['Replied', f.replied]];
+  const funnel = h('section', { class: 'panel stack' },
+    h('h2', { class: 'section-title' }, 'Lead funnel'),
+    steps.map(([name, n], i) => hbar(name, f.tracked ? n / f.tracked : 0, n.toLocaleString(),
+      i > 0 && steps[i - 1][1] ? `${pctText(n / steps[i - 1][1])} of the step above` : null)));
+
+  mount(
+    h('div', { class: 'page-head' }, h('div', {},
+      h('div', { class: 'eyebrow' }, sentAny ? `${t.emailed} emailed · ${t.replied} replied` : 'Nothing sent yet'),
+      h('h1', {}, 'Stats'))),
+    h('section', { class: 'stats' },
+      h('a', { class: 'stat', href: '#replies' }, h('span', { class: 'v' }, sentAny ? pctText(t.reply_rate) : '–'), h('span', { class: 'k' }, `reply rate · ${t.replied} of ${t.emailed}`)),
+      h('div', { class: 'stat' }, h('span', { class: 'v' }, t.emailed), h('span', { class: 'k' }, `emailed · ${t.followups} follow-up${t.followups === 1 ? '' : 's'}`)),
+      h('div', { class: 'stat' }, h('span', { class: 'v' }, d.median === null ? '–' : `${d.median}d`), h('span', { class: 'k' }, d.n ? `median time to reply · avg ${d.average}d` : 'median time to reply')),
+      h('a', { class: 'stat', href: '#replies', onclick: () => { state.inboxTab = 'bounced'; } }, h('span', { class: 'v' }, t.bounced), h('span', { class: 'k' }, `bounced${t.emailed ? ` · ${pctText(t.bounce_rate)}` : ''}`))),
+    !sentAny && h('div', { class: 'panel empty' },
+      h('h2', {}, 'No emails sent yet'),
+      h('p', {}, 'Reply rates by week, source, My picks and tailored drafts fill in once emails go out. Approve a few leads in Review to start.'),
+      h('a', { class: 'btn', href: '#review' }, 'Go to Review')),
+    sentAny && weekly,
+    sentAny && fewSent && h('p', { class: 'small muted', style: 'margin:0' }, `Only ${t.emailed} emailed so far, so rates will move a lot. Read them as hints until about 20 are out.`),
+    sources,
+    sentAny && compare,
+    funnel,
+  );
 }
 
 async function renderReplies() {
@@ -851,7 +942,7 @@ function gmailControls() {
   const connect = (label) => h('a', { class: 'btn google', href: '/auth/gmail' }, h('span', { 'aria-hidden': 'true', class: 'g-ic' }), label);
   const paint = async () => {
     const g = await api('/api/gmail');
-    const say = (text, ...buttons) => box.replaceChildren(h('p', { class: 'push-state' }, text), buttons.length ? h('div', { class: 'row' }, buttons) : null);
+    const say = (text, ...buttons) => box.replaceChildren(h('p', { class: 'push-state' }, text), ...(buttons.filter(Boolean).length ? [h('div', { class: 'row' }, buttons)] : []));
     if (g.status === 'revoked') return say(`Gmail stopped working for ${g.email}: the permission was removed or expired. Connect it again.`, connect('Reconnect Gmail'));
     if (g.connected) {
       return say(`Sending from ${g.email}${g.source === 'secrets' ? ' (set up with server secrets)' : ''}. Replies show up in your Inbox.`,
@@ -880,7 +971,7 @@ const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_
 function pushControls() {
   const box = h('div', { class: 'push-box' }, h('p', { class: 'small muted', style: 'margin:0' }, 'Checking this device…'));
   const paint = async () => {
-    const say = (text, ...buttons) => box.replaceChildren(h('p', { class: 'push-state' }, text), buttons.length ? h('div', { class: 'row' }, buttons) : null);
+    const say = (text, ...buttons) => box.replaceChildren(h('p', { class: 'push-state' }, text), ...(buttons.filter(Boolean).length ? [h('div', { class: 'row' }, buttons)] : []));
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
       if (isIOS && !standalone) return say('On iPhone, add Cold Start to your Home Screen first (Safari → Share → Add to Home Screen), then open it from there to turn on notifications.');
       return say("This browser can't receive notifications.");
@@ -991,7 +1082,7 @@ let badgeTimer;
 function updateBadgesSoon() { clearTimeout(badgeTimer); badgeTimer = setTimeout(() => api('/api/summary').then(updateBadges).catch(() => {}), 1200); }
 
 // ---------- router ----------
-const TITLES = { today: 'Today', review: 'Review', leads: 'Leads', replies: 'Inbox', setup: 'Setup' };
+const TITLES = { today: 'Today', review: 'Review', leads: 'Leads', replies: 'Inbox', stats: 'Stats', setup: 'Setup' };
 // The user chip in the top bar: name and role from Setup.
 async function fillMe() {
   try {
@@ -1019,7 +1110,7 @@ document.getElementById('top-search').addEventListener('submit', (e) => {
   if (location.hash === '#leads') route(); else location.hash = '#leads';
 });
 
-const ROUTES = { today: renderToday, review: renderReview, leads: renderLeads, replies: renderReplies, setup: renderSetup };
+const ROUTES = { today: renderToday, review: renderReview, leads: renderLeads, replies: renderReplies, stats: renderStats, setup: renderSetup };
 async function route() {
   if (!state.authed) {
     // A Google session cookie or a saved access key: ask the server who we are.

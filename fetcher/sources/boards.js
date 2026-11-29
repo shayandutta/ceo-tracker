@@ -1,7 +1,7 @@
 // Remote job boards with public APIs (Remote OK, Remotive). These mostly add
 // salary data and companies that hire remotely; contacts come from Apollo later.
 // Both ask for attribution; we keep their job URLs on every lead.
-import { http, cached, stripHtml, isEngRole, log, decodeEntities, domainFromUrl } from '../lib.js';
+import { http, cached, stripHtml, isEngRole, log, decodeEntities, domainFromUrl, sleep } from '../lib.js';
 
 export async function remoteOk() {
   const data = await cached('remoteok', 12, () => http('https://remoteok.com/api')).catch(() => []);
@@ -66,18 +66,23 @@ export async function guessDomain(name) {
 // ---------- Himalayas: search filtered to jobs hireable from your country ----------
 const HIMALAYAS_QUERIES = ['software engineer', 'ai engineer', 'machine learning engineer', 'full stack engineer', 'backend engineer', 'frontend engineer', 'founding engineer'];
 
-export async function himalayas(myCountry = 'India', pagesPerQuery = 5) {
+// The country search has well over 1,000 results per query, so read deeper than the first 100
+// (cached 12h, a short pause between uncached pages; stops early once a page adds nothing new).
+export async function himalayas(myCountry = 'India', pagesPerQuery = Number(process.env.HIMALAYAS_PAGES || 15)) {
   const seen = new Set();
   const out = [];
   for (const q of HIMALAYAS_QUERIES) {
     for (let page = 0; page < pagesPerQuery; page++) {
-      const url = `https://himalayas.app/jobs/api/search?q=${encodeURIComponent(q)}&country=${encodeURIComponent(myCountry)}&offset=${page * 20}`;
-      const r = await cached(`himalayas:${q}:${myCountry}:${page}`, 12, () => http(url)).catch(() => null);
+      const url = `https://himalayas.app/jobs/api/search?q=${encodeURIComponent(q)}&country=${encodeURIComponent(myCountry)}&page=${page + 1}`; // `offset` is ignored by this endpoint; `page` (1-based) works
+      const r = await cached(`himalayas:p:${q}:${myCountry}:${page}`, 12, async () => { await sleep(300); return http(url); }).catch(() => null);
       const jobs = r?.jobs || [];
+      let fresh = 0;
       for (const j of jobs) {
         const id = j.guid || j.applicationLink;
-        if (!id || seen.has(id) || !isEngRole(j.title)) continue;
+        if (!id || seen.has(id)) continue;
         seen.add(id);
+        fresh++;
+        if (!isEngRole(j.title)) continue;
         const restr = j.locationRestrictions || [];
         const cur = j.currency || 'USD';
         const per = j.salaryPeriod && j.salaryPeriod !== 'annual' ? ` ${j.salaryPeriod}` : '';
@@ -103,7 +108,7 @@ export async function himalayas(myCountry = 'India', pagesPerQuery = 5) {
           contacts: [],
         });
       }
-      if (jobs.length < 20) break;
+      if (jobs.length < 20 || !fresh) break;
     }
   }
   log(`himalayas: ${out.length} engineering jobs open to ${myCountry}`);
@@ -174,5 +179,34 @@ export async function workingNomads() {
     };
   }).filter((c) => c.name);
   log(`workingnomads: ${out.length} engineering jobs`);
+  return out;
+}
+
+// ---------- Arbeitnow (free public API, no key; mostly Europe, has a remote flag) ----------
+// The API asks for a link back and no abuse: a few pages, cached 12h, and every lead keeps the job URL.
+// Its location is a city or country, so a remote job here becomes "Remote (<that place>)", never "Worldwide".
+export async function arbeitnow(pages = Number(process.env.ARBEITNOW_PAGES || 4)) {
+  const out = [];
+  const seen = new Set();
+  for (let page = 1; page <= pages; page++) {
+    const r = await cached(`arbeitnow:${page}`, 12, async () => { await sleep(500); return http(`https://www.arbeitnow.com/api/job-board-api?page=${page}`); }).catch(() => null);
+    const jobs = r?.data || [];
+    for (const j of jobs) {
+      if (!j?.remote || !j.company_name || !isEngRole(j.title) || seen.has(j.slug)) continue;
+      seen.add(j.slug);
+      const place = String(j.location || '').trim();
+      const loc = place && !/^remote$/i.test(place) ? `Remote (${place})` : 'Remote';
+      const text = stripHtml(j.description || '');
+      out.push({
+        name: j.company_name.trim(), domain: null, website: null, one_liner: null,
+        long_description: text.slice(0, 6000) + ' ' + (j.tags || []).join(' '), team_size: null,
+        location: loc, tags: j.tags || [], sources: ['arbeitnow'], source_urls: [j.url],
+        jobs: [{ title: j.title, url: j.url, location: loc, minExp: '', salary: '', text: text.slice(0, 5000) }],
+        remote: true, contacts: [],
+      });
+    }
+    if (!r?.links?.next || !jobs.length) break;
+  }
+  log(`arbeitnow: ${out.length} remote engineering jobs`);
   return out;
 }

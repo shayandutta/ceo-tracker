@@ -20,8 +20,12 @@ on free tiers.
   Each lead carries `prefs` tags and `pick` (D1 columns); `?picks=1` filters Review, approve-all and Leads.
   Paid trials, take-homes, founder calls, 1–2 rounds or "no LeetCode" add +8 to the score.
   Detection: `hiringProcess()` and `companySize()` in `fetcher/lib.js`. Most posts don't describe their process.
-- **Must be able to pay**: a posted salary ≥ `min_salary_usd` (default $25k), or funding evidence (amount, stage,
-  named investors, YC, Apollo org data), or a team of 8+.
+- **Pay floor ₹1 lakh/month** (owner's decision, 2026-11-30): `min_salary_usd` default 14400. Only a *posted* salary
+  below it drops a lead; most posts show none, so missing pay is fine. Pre-seed, tiny and unfunded startups are wanted
+  now: `require_money_signal` defaults to false (funding still adds points; no-signal leads get the reason "no
+  funding info yet"). Saved settings in D1 override defaults: the owner may need to switch it off in Setup.
+- Job descriptions are kept (first 1500 chars, `jobs[].desc`) and sent to drafts so each email answers the job's
+  top requirements.
 - **YC is not a benchmark.** It is one funding signal, worth about a seed round. Non-YC funded startups matter equally.
 - Rank by: pay, then remote fit, funding, roles open to 1–2 years, small team, contact quality.
 - Pull in as much volume as possible from as many sources as possible, not just Apollo.
@@ -44,8 +48,26 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
   final score → push in chunks of 40.
 - `fetcher/score.js`: `evaluate()` holds the hard filters and the points.
   `fetcher/lib.js` holds `remoteFit`, `parseFunding`, `parseSalary`, `jobFit` and `techFit`.
-- `fetcher/sources/`: yc, hn, boards (Remote OK, Remotive, Himalayas, Jobicy, WWR, Working Nomads, Clearbit), ats
-  (Ashby/Greenhouse/Lever), apollo.
+- `fetcher/sources/`: yc (yc-oss + company pages + YC job board remote/India listings + job descriptions), hn,
+  boards (Remote OK, Remotive, Himalayas, Jobicy, WWR, Working Nomads, Arbeitnow, Clearbit), ats
+  (Ashby/Greenhouse/Lever/Workable/Recruitee; probes kept companies with no job list, incl. YC, and reads board links
+  found in posts), apollo.
+- Region from job text (`regionFromText` in lib.js, used by `evaluate` only when the location says plain "Remote"):
+  explicit "US only" / "must be based in the EU" / "authorized to work in the US" / "anywhere in the US" drops the lead;
+  the owner's country, APAC, Asia or IST in a hiring sentence, or "work from anywhere in the world", marks it open
+  (reason says "job text: ..."); "overlap with EST" / "US business hours" is -4 and `prefs.timezone`. Silence stays
+  "region not stated"; nothing is ever turned into "Worldwide". `DEBUG_REGION=1` logs each text-based drop.
+- YC: all companies from the last 4 years of batches (`YC_BATCH_YEARS`, hiring or not) plus every hiring company,
+  from the yc-oss static mirror of YC's Algolia index (the site's own /companies?* search is disallowed by robots.txt).
+- Product Hunt (`fetcher/sources/producthunt.js`): official GraphQL API only, skipped unless `PRODUCT_HUNT_TOKEN` is set
+  (free developer token; also add it to the workflow env). Makers' names are redacted by the API. Launches get a job
+  board probe before the hard filters, so only ones with a remote engineering job or other evidence survive.
+- Apollo free plan (checked 2026-11-26 with a master key): `mixed_people/api_search` and `people/match` both return
+  403 API_INACCESSIBLE ("not included in your Free plan"). The fetcher now stops calling Apollo after the first
+  401/403 in a run and counts no credits. Apollo needs a paid plan; Hunter and first@domain remain.
+- Rejected sources (2026-11-26): landing.jobs (robots.txt disallows /api/), SmartRecruiters API (robots.txt disallows
+  all but LinkedInBot), NoDesk (blocks AI crawlers), The Muse (403), HN job stories (YC companies already covered,
+  no text), BambooHR (not a documented API, mostly non-startups), Wellfound/LinkedIn/Otta (login or terms).
 
 ## Push notifications (added 2026-11-26)
 - Web Push from the Worker with no dependencies (`worker/src/push.js`: VAPID ES256 + RFC 8291 aes128gcm).
@@ -120,8 +142,8 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
 ## Possible improvements (scope, not started)
 - More sources: Wellfound, Otta/Welcome to the Jungle, Arc.dev, YC Work at a Startup, and LinkedIn job posts, only
   where scraping is allowed and stable.
-- Better region detection for "region not stated" leads, for example reading the full job description for
-  "US only" or a timezone.
+- Region detection from job text is done (see Architecture). Most "region not stated" leads are still YC companies
+  with no job posts anywhere, so there is no text to read for them.
 - Personalizing each email with a line about the company (one_liner or job title) while keeping one template.
 - A weekly summary in the app (sent, replied, reply rate by source).
 
