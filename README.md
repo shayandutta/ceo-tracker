@@ -113,6 +113,15 @@ Drafts are written by Claude Code on your Claude plan through a small MCP server
 
 With *Send only tailored emails* on (default), approved emails without a tailored draft wait.
 
+### Automatic drafts every day (GitHub Actions, still your Max plan)
+`.github/workflows/draft.yml` runs after every successful *Find leads* run (and by hand from the Actions tab).
+It drafts up to 20 leads, picks first, then fills up with other leads. It only saves drafts; you still approve.
+1. In your own terminal: `claude setup-token`, copy the token.
+2. Repo → Settings → Secrets → Actions: add `CLAUDE_CODE_OAUTH_TOKEN` (that token), `APP_TOKEN`, and `WORKER_URL`.
+3. If the run fails asking for the Claude GitHub app, install it on this repo once (`/install-github-app` in
+   Claude Code, or github.com/apps/claude).
+Drafting uses your Max plan's usage limits; lower `count` if you hit them.
+
 ## Safety rails built in
 - Starts **paused**, and won't send until your name, stack and resume link are filled in.
 - Daily cap (default 30), sent only inside a time window, spread out every 15 minutes, weekdays only.

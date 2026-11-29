@@ -154,3 +154,9 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
 - Never use or email the owner's employer domain. The owner must not use their office email anywhere.
 - Commit or push only when the owner asks.
 - Keep the targeting rules above as hard filters when adding sources or changing scoring.
+
+## Daily drafts (added 2026-11-30)
+- `.github/workflows/draft.yml`: after each successful Find leads run, claude-code-action@v1 with the owner's
+  `CLAUDE_CODE_OAUTH_TOKEN` (Max plan) drafts up to 20 leads (picks first) through the cold-start MCP server.
+  Strict tool allowlist (cold-start tools + WebFetch), permission mode default. Secrets: CLAUDE_CODE_OAUTH_TOKEN,
+  APP_TOKEN, WORKER_URL. Not yet run for real.
