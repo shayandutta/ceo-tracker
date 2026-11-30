@@ -101,6 +101,15 @@ export function evaluate(c, cfg) {
   if (!bigSign && /series [c-z]/i.test(stage || '')) bigSign = stage;
   if (!bigSign && amount && amount >= 100e6) bigSign = `raised ${fmtMoney(amount)}`;
 
+  // ---- Hard filter: clearly a big company (owner wants small, early teams). Only explicit signs count:
+  // "publicly traded", 100+ people (beyond max_team_size), Series C+, $100M+ raised, or 25+ open roles.
+  if (!teamSize) {
+    const many = jobs.length >= 25 ? `${jobs.length} open roles` : null;
+    const huge = sz.big || (sz.size && sz.size > Math.max(100, cfg.max_team_size) ? `${sz.size}+ people` : null) || many
+      || (/series [c-z]/i.test(stage || '') ? stage : null) || (amount && amount >= 100e6 ? `raised ${fmtMoney(amount)}` : null);
+    if (huge && cfg.drop_big !== false) return { keep: false, why: 'big company' };
+  }
+
   // ---- Hard filter 3: some evidence they can pay a salary
   const payroll = teamSize && teamSize >= 8;
   if (cfg.require_money_signal !== false && !pay && !fundPts && !payroll) return { keep: false, why: 'no sign of funding or pay' };
