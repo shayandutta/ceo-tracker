@@ -125,6 +125,10 @@ Everything is deployed and running on its own. Nothing needs setting up on a new
 - **Blocker (2026-11-30):** GitHub Actions won't start any job on the `shayandutta` account: "recent account payments
   have failed or your spending limit needs to be increased". Find leads failed Nov 26-29 (secrets were missing until
   Nov 29 23:26 UTC) and the manual run on Nov 30 hit the billing lock. Live D1 still holds the Nov 25 data (424 leads).
+  Cause: the free Actions allowance was used up, ~80% by job-parser (1,497 externally dispatched runs in Nov).
+  Fix (owner's decision, 2026-11-30): job-parser `poll-jobs` and finalshot `ci`/`evals` workflows disabled, and
+  **ceo-tracker made public** (unlimited free Actions). Because it is public: never commit personal details or
+  secrets, keep `show_full_output: false` in draft.yml, and don't log founders' emails or reply text in fetch logs.
 - **Send ramp:** cap 15/day from 2026-11-30. On or after 2026-12-07, if the bounce rate is under 5%, raise
   `daily_cap` to 25 and tell the owner.
 - **Last full dry run (2026-11-30):** 926 leads kept, 155 with an email, 452 picks.
