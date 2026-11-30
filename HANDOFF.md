@@ -1,4 +1,4 @@
-# Handoff: Cold Start (state as of 2026-11-25)
+# Handoff: Cold Start (state as of 2026-11-30)
 
 This is for a Claude session picking up the project on another machine. Read it fully, then `README.md`.
 
@@ -104,40 +104,50 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
 - Verified on a local Worker + local D1: ingest (idempotent, 79 LinkedIn-only founders), list, save, 200-char note
   rejection, opt-out append, LinkedIn status, send-guard query. Not yet run from a real Claude Code session.
 
-## Done and verified locally
-- The full PWA UI, designed for a phone, in light and dark. Swipe right to approve and left to skip in Review.
-- The local Worker (`npm run dev` with `.dev.vars`), D1 ingest and upsert SQL, settings round-trip, queue,
-  approve / approve-all, the send guard, and a 401 on a bad token.
-- `npm run fetch:dry` latest run: 3,293 companies merged → **429 kept**. 40 are explicitly open to India; 95 have an
-  email.
-- Safety rails: the app starts paused; nothing sends until name, stack and resume link are filled in; daily cap;
-  send window; weekdays only; one email per company; at most one follow-up; bounces and opt-outs are blocked
-  automatically.
-- Code is pushed to the `main` branch of the private repo.
+## Current state (2026-11-30): live and running
+Everything is deployed and running on its own. Nothing needs setting up on a new machine except tooling for edits.
+- **Worker deployed** (`ceo-outreach` on workers.dev, D1 `ceo-outreach`, migrations applied). Gmail sending, reply
+  and bounce checks, Google sign-in, push notifications, Inbox, Today's plan card and the Apply list are all live.
+- **GitHub Actions secrets are all set**: WORKER_URL, INGEST_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, APP_TOKEN,
+  SEC_USER_AGENT (Apollo/Hunter optional; Apollo free plan returns 403 anyway). `PRODUCT_HUNT_TOKEN` not set yet.
+- **Daily schedule (automatic):**
+  - 01:30 UTC (07:00 IST): `fetch.yml` lead search, all sources.
+  - Right after: `draft.yml` drafts new emails (picks first), follow-ups, reply drafts and apply notes.
+  - Every 4h: `draft.yml` again, replies + follow-ups only (`ONLY_REPLIES`).
+  - Every 15 min: Worker cron sends approved emails inside the window; :07/:37 checks replies and bounces.
+- **Live settings (D1 `settings` key `app`, JSON; overrides `worker/src/settings.js` DEFAULTS):** daily_cap 15,
+  window 9-17 America/New_York, weekdays, not paused, min_salary_usd 14400, require_money_signal false,
+  send_only_drafted true, auto_send off, auto_approve_tailored off (owner approves every email), resume_link =
+  the latest Drive PDF, LinkedIn = shayandutta10, my_projects has 6 entries incl. finalshot and backlens.
+- **Send ramp:** cap 15/day from 2026-11-30. On or after 2026-12-07, if the bounce rate is under 5%, raise
+  `daily_cap` to 25 and tell the owner.
+- **Last full dry run (2026-11-30):** 926 leads kept, 155 with an email, 452 picks.
+- **Sources live:** YC, HN Who's Hiring, Launch HN, a16z speedrun, SEC Form D (needs SEC_USER_AGENT; only tested in
+  CI), Common Crawl Ashby/Greenhouse boards, Indian funding news, Remote OK / Remotive / Himalayas / Jobicy / WWR /
+  Working Nomads / Arbeitnow, ATS probes, company websites (`site.js`). Big companies with no team size are dropped
+  (`KNOWN_BIG` list + Series C+ / $100M+ / 100+ people / 25+ jobs in `fetcher/score.js`).
+- **Owner's daily part (~30 min):** Review → ✎ Tailored (approve drafts), Today → Apply directly (~10), LinkedIn
+  notes (~10, copy-paste by hand), Inbox replies (draft waiting in each thread).
 
-## Not done yet / next steps
-1. **Apollo key**: the owner puts `APOLLO_API_KEY` (a master key, free plan with about 95 credits) in `.env`. Then
-   run `npm run fetch:dry` and check that `mixed_people/api_search` and `people/match` work on the free plan. They
-   might return 403 or need a different endpoint. The credit budget is 80 a month (`apollo_monthly_credits`).
-   Non-YC leads mostly have no email until this works.
-2. **Hunter key** (optional): `HUNTER_API_KEY`.
-3. **Gmail**: a Google Cloud project with the Gmail API, the consent screen **published** (in testing mode tokens
-   expire after 7 days), and a Desktop OAuth client. Put the client ID and secret in `.env`, then the owner runs
-   `npm run gmail:auth`. Scopes are gmail.send and gmail.readonly.
-4. **Cloudflare deploy**: the owner runs `npx wrangler login`. Then:
-   - `npx wrangler d1 create ceo-outreach`, and put the id in `wrangler.toml` (currently `REPLACE_WITH_YOUR_D1_ID`)
-   - `npm run db:init`
-   - `wrangler secret put` for APP_TOKEN, INGEST_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-     GOOGLE_REFRESH_TOKEN and FROM_EMAIL (optionally GH_TOKEN and GH_REPO too, for the "Find leads now" button)
-   - `npm run deploy`
-5. **GitHub Actions secrets**: WORKER_URL, INGEST_TOKEN, APOLLO_API_KEY, HUNTER_API_KEY. The daily workflow fails
-   until these are set. Then run "Find leads" by hand once.
-6. **First real test**: Gmail send and reply detection have **never been tested end to end**. Use "Email me a test"
-   in Setup, then check that the first approved sends thread correctly and that the replies cron picks up a reply.
-7. **Drafts**: fill *My projects* in Setup, put WORKER_URL + APP_TOKEN in `.env`, then in Claude Code run
-   `/mcp__cold-start__draft_picks`. Review the ✎ Tailored emails in the app.
-8. **On the phone**: sign in, fill in the profile, add the current employer's domain under *Never email*, Add to
-   Home screen, then Resume sending.
+## Working on it from another machine
+- `git pull` (private repo, `main`). Commit and push to `main` after each fix (owner's standing instruction).
+- Wrangler needs Node >= 22.12. Use nvm (`nvm install 22 && nvm use 22`), then `npx wrangler login` once.
+- Deploy: `npm run deploy` (needs the owner's yes; Worker/app changes only). Bump `CACHE` in `public/sw.js` when the
+  app's files change, or phones keep the old version.
+- Remote D1: write SQL to a file and run `npx wrangler d1 execute ceo-outreach --remote --file x.sql` (inline
+  `--command` with `$.` JSON paths fails silently). Read with `--json --command "SELECT ..."`. Settings change:
+  `UPDATE settings SET value = json_set(value, '$.daily_cap', 25) WHERE key = 'app';`
+- `.env` is local only (not in git): copy it from the owner's other machine or have the owner fill it from
+  `.env.example`. Never read or print it in chat. `npm run fetch:dry` works without most keys.
+- New D1 columns: add a file in `migrations/`, mirror it in `schema.sql`, apply with `--remote --file`.
+
+## Next steps (open)
+1. 2026-12-07: check bounces/replies, then raise the cap to 25 (see ramp above).
+2. Product Hunt token (owner: free developer token → repo secret `PRODUCT_HUNT_TOKEN`).
+3. Watch the first CI runs of SEC Form D and Common Crawl for errors (Actions → Find leads logs).
+4. Finalshot demo video: owner uploads it to Drive; then add a "Demo" link on the resume
+   (`~/Desktop/resume/resume.html` on the Mac, rendered to PDF with headless Chrome).
+5. Ideas: interview/offer stages in the pipeline, interview-prep notes per company, weekly stats by source.
 
 ## Possible improvements (scope, not started)
 - More sources: Wellfound, Otta/Welcome to the Jungle, Arc.dev, YC Work at a Startup, and LinkedIn job posts, only
@@ -152,7 +162,8 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
   `wrangler secret put`.
 - Don't put the owner's personal email or details in external requests or committed files.
 - Never use or email the owner's employer domain. The owner must not use their office email anywhere.
-- Commit or push only when the owner asks.
+- Commit and push to `main` after each fix, without asking. Deploys, paid runs, `.env` and sending any message
+  still need the owner's explicit yes. `auto_send` and `auto_approve_tailored` stay off unless the owner says so.
 - Keep the targeting rules above as hard filters when adding sources or changing scoring.
 
 ## Daily drafts (added 2026-11-30)
