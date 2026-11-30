@@ -21,6 +21,9 @@ export const DEFAULTS = {
   nudge_min_score: 70,
   my_timezone: 'Asia/Kolkata',
   send_only_drafted: true, // only send emails that got a tailored draft (Claude Code via the MCP server)
+  auto_approve_tailored: false, // when true: tailored drafts above min_score send without your swipe (you can still edit/skip until sent)
+  plan_apply: 10, // daily targets on Today
+  plan_linkedin: 10,
   followup_enabled: true,
   followup_days: 5,
 

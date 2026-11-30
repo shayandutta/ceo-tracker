@@ -444,6 +444,24 @@ const STATE_COPY = {
 const pad = (n) => String(n).padStart(2, '0');
 const tzShort = (tz) => tz.split('/').pop().replace(/_/g, ' ');
 
+// Today's plan: the four things that move the job search, with progress. Each row opens where you act.
+function planCard(s) {
+  const p = s.plan || {};
+  const row = (label, done, target, href, hint) => {
+    const pct = target ? Math.min(100, Math.round((done / target) * 100)) : 0;
+    return h('a', { class: 'plan-row', href },
+      h('div', { class: 'row small' }, h('b', {}, label), h('span', { class: 'spacer' }), h('span', { class: 'num' }, target ? `${done} / ${target}` : String(done))),
+      target ? h('div', { class: 'meter thin' }, h('i', { style: `width:${pct}%` })) : null,
+      hint ? h('div', { class: 'small muted' }, hint) : null);
+  };
+  return h('section', { class: 'panel stack plan-card' },
+    h('h2', { class: 'section-title' }, "Today's plan"),
+    row('Emails to founders', s.sent_today, s.daily_cap, '#review', s.paused ? 'Sending is paused' : 'Sent for you in their working hours'),
+    row('Apply directly', p.applied_today || 0, p.apply_target || 10, '#today', p.apply_ready ? `${p.apply_ready} cover notes ready below` : 'Notes appear after the next drafting run'),
+    row('LinkedIn notes', p.li_today || 0, p.linkedin_target || 10, '#review', p.li_ready ? `${p.li_ready} notes ready: Review → card → Copy note` : null),
+    row('Replies to answer', p.replies_open || 0, 0, '#replies', p.replies_open ? 'Answer within the hour: a draft is ready in each thread' : 'No open replies'));
+}
+
 async function renderToday() {
   mount(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
   const s = await api('/api/summary');
@@ -506,6 +524,7 @@ async function renderToday() {
         h('div', { class: 'row small' }, h('span', { class: 'num' }, `${s.sent_today} / ${s.daily_cap}`), h('span', { class: 'muted' }, 'emails sent today'),
           h('span', { class: 'spacer' }), h('span', { class: 'pill plain' }, s.auto_send ? 'Auto-send on' : 'You approve each email')),
         h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: `width:${pct}%` })))),
+    planCard(s),
     picksStrip,
     applySection,
     h('section', { class: 'stats' },
@@ -888,6 +907,7 @@ async function renderSetup() {
       text('timezone', 'Sending time zone', 'Use the founders\' time zone, for example America/New_York or Asia/Kolkata'),
       h('div', { class: 'grid-2' }, num('window_start', 'Start hour', null, { min: 0, max: 23 }), num('window_end', 'End hour', null, { min: 1, max: 24 })),
       toggle('weekdays_only', 'Weekdays only'),
+      toggle('auto_approve_tailored', 'Send tailored drafts without my swipe', 'Drafts written for a specific company (✎ Tailored) above the minimum score go out on their own, within the daily cap. You can still edit or skip them in Review until they are sent.'),
       toggle('send_only_drafted', 'Send only tailored emails', 'Emails without a tailored draft wait, even when approved. Draft them from Claude Code: /mcp__cold-start__draft_picks.'),
       num('min_email_confidence', 'Minimum email confidence', 'Guessed addresses are 45–60, Apollo and job-post emails 70–92', { min: 0, max: 100 })),
 

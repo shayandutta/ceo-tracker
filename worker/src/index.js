@@ -347,13 +347,20 @@ async function summary(env) {
   const s = await loadSettings(db);
   const dayStart = startOfDayUtc(new Date(), s.timezone).toISOString();
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString();
-  const [counts, today, week, fetchRun, recent, leadCount] = await Promise.all([
+  const myDay = startOfDayUtc(new Date(), s.my_timezone || 'Asia/Kolkata').toISOString();
+  const [counts, today, week, fetchRun, recent, leadCount, plan] = await Promise.all([
     db.prepare('SELECT status, COUNT(*) AS n FROM outreach GROUP BY status').all(),
     db.prepare('SELECT (SELECT COUNT(*) FROM outreach WHERE sent_at >= ?1) + (SELECT COUNT(*) FROM outreach WHERE followup_at >= ?1) AS n').bind(dayStart).first(),
     db.prepare('SELECT COUNT(*) AS n FROM outreach WHERE replied_at >= ?1').bind(weekAgo).first(),
     db.prepare("SELECT started_at, stats FROM runs WHERE kind = 'fetch' ORDER BY id DESC LIMIT 1").first(),
     db.prepare(`${ROW_SELECT} WHERE o.status IN ('sent','followed_up','replied','bounced','failed') ORDER BY o.updated_at DESC LIMIT 8`).all(),
     db.prepare('SELECT COUNT(*) AS n FROM companies').first(),
+    db.prepare(`SELECT
+      (SELECT COUNT(*) FROM companies WHERE apply_status = 'applied' AND apply_updated_at >= ?1) AS applied_today,
+      (SELECT COUNT(*) FROM companies WHERE apply_note IS NOT NULL AND apply_status IS NULL) AS apply_ready,
+      (SELECT COUNT(*) FROM contacts WHERE li_status IS NOT NULL AND li_updated_at >= ?1) AS li_today,
+      (SELECT COUNT(*) FROM contacts WHERE li_note IS NOT NULL AND li_status IS NULL) AS li_ready,
+      (SELECT COUNT(*) FROM outreach WHERE status = 'replied' AND (reply_seen_at IS NULL OR reply_draft IS NOT NULL)) AS replies_open`).bind(myDay).first(),
   ]);
   const by = Object.fromEntries(counts.results.map((r) => [r.status, r.n]));
   const contacted = (by.sent || 0) + (by.followed_up || 0) + (by.replied || 0) + (by.bounced || 0);
@@ -386,6 +393,7 @@ async function summary(env) {
     gmail: gmailConfigured(env),
     fetch_button: Boolean(env.GH_TOKEN && env.GH_REPO),
     from_email: env.FROM_EMAIL || null,
+    plan: { ...(plan || {}), apply_target: s.plan_apply, linkedin_target: s.plan_linkedin },
   };
 }
 
@@ -898,10 +906,10 @@ async function sendTick(env, { manual }) {
   // 2) New emails: ones you approved first, then (if auto-send is on) the best queued leads.
   if (budget > 0) {
     const rows = (await db.prepare(`${ROW_SELECT}
-      WHERE (o.status = 'approved' OR (?1 = 1 AND o.status = 'queued' AND c.score >= ?2)) AND p.email_confidence >= ?3
+      WHERE (o.status = 'approved' OR ((?1 = 1 OR (?6 = 1 AND o.drafted_at IS NOT NULL)) AND o.status = 'queued' AND c.score >= ?2)) AND p.email_confidence >= ?3
         AND (?5 = 0 OR o.drafted_at IS NOT NULL)
       ORDER BY (o.status = 'approved') DESC, c.score DESC LIMIT ?4`)
-      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 5, s.send_only_drafted ? 1 : 0).all()).results;
+      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 5, s.send_only_drafted ? 1 : 0, s.auto_approve_tailored ? 1 : 0).all()).results;
     for (const r of rows) {
       if (budget <= 0) break;
       if (block.blocked(r.email, r.name)) {
