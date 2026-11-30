@@ -59,6 +59,8 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          # Never print Claude's turns: they hold founders' replies, drafts and the owner's profile, and logs are public if the repo is.
+          show_full_output: false
           claude_args: |
             --mcp-config ${{ runner.temp }}/mcp.json
             --strict-mcp-config
