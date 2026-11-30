@@ -8,6 +8,9 @@ import { jobFit, parseSalary, techFit, remoteFit, regionFromText, parseFunding, 
 
 const fmtMoney = (v) => (v >= 1e9 ? `$${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `$${Math.round(v / 1e6)}M` : `$${Math.round(v / 1e3)}k`);
 
+// Well-known large remote employers that job boards list without a team size. The owner wants small, early teams.
+const KNOWN_BIG = /^(coinbase|canonical|gitlab|automattic|stripe|shopify|github|atlassian|zapier|doist|toptal|elastic|mongodb|hashicorp|cloudflare|datadog|twilio|okta|dropbox|airbnb|uber|netflix|spotify|reddit|pinterest|discord|figma|notion|airtable|vercel|netlify|digitalocean|grafana labs|grafana|confluent|databricks|snowflake|palantir|plaid|brex|ramp|deel|remote\.com|remote|rippling|gusto|chime|robinhood|kraken|binance|okx|crypto\.com|consensys|chainlink labs|ripple|abnormal security|abnormal|sardine|canva|miro|hubspot|intercom|zendesk|freshworks|zoho|razorpay|cred|swiggy|zomato|flipkart|meesho|phonepe|paytm|byju'?s|unacademy|postman|browserstack)$/i;
+
 export function evaluate(c, cfg) {
   const reasons = [];
   let score = 0;
@@ -17,6 +20,7 @@ export function evaluate(c, cfg) {
   const tech = techFit(text, cfg.keywords_extra || []);
   if (tech === 'none') return { keep: false, why: 'not AI/software' };
   const teamSize = c.team_size || null;
+  if (!teamSize && KNOWN_BIG.test(String(c.name || '').trim().replace(/,?\s+(inc|llc|ltd)\.?$/i, ''))) return { keep: false, why: 'big company' };
   if (teamSize && teamSize > cfg.max_team_size) return { keep: false, why: 'team too big' };
   // Boards rarely give a size, so read hints from the text. Text sizes can describe a sub-team
   // ("a team of 5 people"), so they only ever mark a company as big, never prove it small.
