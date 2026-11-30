@@ -160,3 +160,6 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
   `CLAUDE_CODE_OAUTH_TOKEN` (Max plan) drafts up to 20 leads (picks first) through the cold-start MCP server.
   Strict tool allowlist (cold-start tools + WebFetch), permission mode default. Secrets: CLAUDE_CODE_OAUTH_TOKEN,
   APP_TOKEN, WORKER_URL. Not yet run for real.
+- Email gap (2026-11-30): `fetcher/sources/site.js` reads emails in job posts and on company sites (home/about/team/
+  careers/contact, robots.txt respected, cached a week) and strict founder names from about/team pages. A first@domain
+  guess for an early startup with unknown size now scores 52 (sendable at the default 50). Contact lookups 300/run.

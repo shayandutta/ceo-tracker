@@ -17,6 +17,7 @@ import { apolloDiscover, apolloFoundersAt, apolloEnrich, apolloBlocked } from '.
 import { productHunt } from './sources/producthunt.js';
 import { launchHn, speedrun, formD } from './sources/founders.js';
 import { hunterFind, patternGuess } from './emails.js';
+import { siteContacts } from './sources/site.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -36,7 +37,8 @@ const LIMITS = {
   ycPages: Number(process.env.YC_PAGES || 250), // YC company pages to read per run (cached a week)
   atsProbes: Number(process.env.ATS_PROBES || 250), // companies with no job list: probe their Ashby/Greenhouse/Lever/Workable board (cached 3 days)
   ycJobTexts: Number(process.env.YC_JOB_TEXTS || 200), // YC job descriptions read for leads whose region is not stated (cached a week)
-  contactLookups: Number(process.env.CONTACT_LOOKUPS || 150),
+  contactLookups: Number(process.env.CONTACT_LOOKUPS || 300),
+  siteVisits: Number(process.env.SITE_VISITS || 300), // company websites read for emails + founder names (cached a week)
   domainGuesses: Number(process.env.DOMAIN_GUESSES || 250),
 };
 
@@ -166,6 +168,8 @@ async function main() {
   log(`after details: ${companies.length} companies left. dropped: ${Object.entries(why).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`);
 
   // ---- 4. Find a founder email for the best leads that don't have one yet
+  // Emails in job posts and on the company's own site first (free), plus founder names from about/team pages.
+  await siteContacts(companies.filter((c) => !known.has(c.key)), LIMITS.siteVisits);
   let apolloLeft = APOLLO_API_KEY ? cfg.apollo_credits_left : 0;
   let hunterLeft = HUNTER_API_KEY ? cfg.hunter_credits_left : 0;
   const apolloForTop = Math.floor(apolloLeft * 0.4); // the rest goes to Apollo discovery below
@@ -202,7 +206,8 @@ async function main() {
       if (r) { found = { ...r, source: 'hunter' }; stats.emails.hunter++; }
     }
     if (!found) {
-      const r = await patternGuess({ domain: c.domain, first: f.first, teamSize: c.team_size });
+      const early = Boolean(c.batch || c.founded >= new Date().getUTCFullYear() - 3 || (c.sources || []).some((x) => ['launchhn', 'speedrun', 'formd'].includes(x)));
+      const r = await patternGuess({ domain: c.domain, first: f.first, teamSize: c.team_size, early });
       if (r) { found = { ...r, source: 'pattern' }; stats.emails.pattern++; }
     }
     if (found) {

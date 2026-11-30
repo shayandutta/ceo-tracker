@@ -21,9 +21,11 @@ export async function hunterFind(apiKey, { domain, first, last }) {
 }
 
 // For a 2-30 person startup, founders very often use first@domain.
-export async function patternGuess({ domain, first, teamSize }) {
+// `early`: a young startup (YC batch, launched/founded in the last 3 years, accelerator or Form D) with no
+// size on record. Those are tiny, so first@domain is a fair bet: 52 clears the default send threshold (50).
+export async function patternGuess({ domain, first, teamSize, early = false }) {
   if (!domain || !first || !/^[a-z]{2,}$/i.test(first)) return null;
   if (!(await hasMx(domain))) return null;
-  const confidence = teamSize && teamSize <= 15 ? 60 : teamSize && teamSize <= 40 ? 52 : 45;
+  const confidence = teamSize && teamSize <= 15 ? 60 : teamSize && teamSize <= 40 ? 52 : !teamSize && early ? 52 : 45;
   return { email: `${first.toLowerCase()}@${domain}`, confidence };
 }
