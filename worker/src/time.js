@@ -22,8 +22,9 @@ export function startOfDayUtc(date, timeZone) {
   return new Date(Date.UTC(p.year, p.month - 1, p.day) - offsetMs);
 }
 
-export function windowState(settings, now = new Date()) {
-  const p = zonedParts(now, settings.timezone);
+// tz: whose clock to check (default the sending time zone; per-recipient sending passes the founder's).
+export function windowState(settings, now = new Date(), tz = settings.timezone) {
+  const p = zonedParts(now, tz);
   const weekend = p.weekday === 'Sat' || p.weekday === 'Sun';
   const minutes = p.hour * 60 + p.minute;
   const start = settings.window_start * 60;

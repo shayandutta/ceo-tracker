@@ -1,6 +1,7 @@
 import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile, renderLinkedIn, DEFAULTS } from './settings.js';
 import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets, getThread } from './gmail.js';
 import { startOfDayUtc, windowState } from './time.js';
+import { tzForPlace } from '../../public/tz.js';
 import { authRoute, sessionFor, googleConfigured } from './auth.js';
 import { withGmail, gmailStatus, disconnectGmail } from './gmail-connect.js';
 import { pushAll, pushConfigured } from './push.js';
@@ -370,7 +371,7 @@ async function summary(env) {
   if (!gmailConfigured(env)) state = 'no_gmail';
   else if (missing.length) state = 'no_profile';
   else if (s.paused) state = 'paused';
-  else if (!win.inWindow) state = 'outside_window';
+  else if (!s.per_recipient_time && !win.inWindow) state = 'outside_window';
   else if ((today?.n || 0) >= s.daily_cap) state = 'cap_reached';
   return {
     state,
@@ -379,7 +380,7 @@ async function summary(env) {
     auto_send: s.auto_send,
     sent_today: today?.n || 0,
     daily_cap: s.daily_cap,
-    window: { start: s.window_start, end: s.window_end, timezone: s.timezone, local_time: `${String(win.local.hour).padStart(2, '0')}:${String(win.local.minute).padStart(2, '0')}`, weekday: win.local.weekday },
+    window: { per_recipient: Boolean(s.per_recipient_time), start: s.window_start, end: s.window_end, timezone: s.timezone, local_time: `${String(win.local.hour).padStart(2, '0')}:${String(win.local.minute).padStart(2, '0')}`, weekday: win.local.weekday },
     counts: by,
     contacted,
     replies_total: by.replied || 0,
@@ -850,6 +851,11 @@ async function testEmail(env) {
 
 // ---------------------------------------------------------------- cron: send
 
+// The founder's time zone: company head office, else its location text, else the sending time zone.
+function recipientTz(s, r) {
+  return tzForPlace(r.hq) || tzForPlace(r.location) || s.timezone;
+}
+
 async function sendTick(env, { manual }) {
   const db = env.DB;
   const s = await loadSettings(db);
@@ -859,16 +865,20 @@ async function sendTick(env, { manual }) {
   if (missing.length) return { ...stats, note: `Add ${missing.join(', ')} in Setup before sending.` };
   if (s.paused && !manual) return { ...stats, note: 'Paused' };
   const win = windowState(s);
-  if (!manual && !win.inWindow) return { ...stats, note: 'Outside sending window' };
+  const perRecipient = Boolean(s.per_recipient_time);
+  if (!manual && !perRecipient && !win.inWindow) return { ...stats, note: 'Outside sending window' };
+  // Per recipient: only send when it's inside the window on the founder's own clock.
+  const open = (r) => manual || !perRecipient || windowState(s, new Date(), recipientTz(s, r)).inWindow;
 
   const dayStart = startOfDayUtc(new Date(), s.timezone).toISOString();
   const today = await db.prepare('SELECT (SELECT COUNT(*) FROM outreach WHERE sent_at >= ?1) + (SELECT COUNT(*) FROM outreach WHERE followup_at >= ?1) AS n').bind(dayStart).first();
   const remaining = s.daily_cap - (today?.n || 0);
   if (remaining <= 0) return { ...stats, note: 'Daily limit reached' };
 
-  // Spread the day's emails evenly over the remaining 15-minute slots.
+  // Spread the day's emails evenly over the remaining 15-minute slots. Per recipient there is no single window
+  // to spread over, so send at most 2 per tick: each founder's morning still fills up first.
   const slots = Math.max(1, Math.floor(win.minutesLeft / 15));
-  let budget = manual ? 1 : Math.min(3, remaining, Math.ceil(remaining / slots));
+  let budget = manual ? 1 : perRecipient ? Math.min(2, remaining) : Math.min(3, remaining, Math.ceil(remaining / slots));
 
   const block = await blockList(env, s);
   const token = await getAccessToken(env);
@@ -877,9 +887,10 @@ async function sendTick(env, { manual }) {
   // 1) Follow-ups that are due (one per lead, ever).
   if (s.followup_enabled && budget > 0) {
     const due = new Date(Date.now() - s.followup_days * 864e5).toISOString();
-    const rows = (await db.prepare(`${ROW_SELECT} WHERE o.status = 'sent' AND o.followup_at IS NULL AND o.sent_at <= ?1 AND o.gmail_thread_id IS NOT NULL ORDER BY o.sent_at LIMIT ?2`).bind(due, budget).all()).results;
+    const rows = (await db.prepare(`${ROW_SELECT} WHERE o.status = 'sent' AND o.followup_at IS NULL AND o.sent_at <= ?1 AND o.gmail_thread_id IS NOT NULL ORDER BY o.sent_at LIMIT ?2`).bind(due, budget + 50).all()).results;
     for (const r of rows) {
       if (budget <= 0) break;
+      if (!open(r)) continue;
       const thread = await inspectThread(env, token, r.gmail_thread_id);
       if (thread.state === 'replied' || thread.state === 'bounced') {
         await applyThreadState(env, r, thread);
@@ -909,9 +920,10 @@ async function sendTick(env, { manual }) {
       WHERE (o.status = 'approved' OR ((?1 = 1 OR (?6 = 1 AND o.drafted_at IS NOT NULL)) AND o.status = 'queued' AND c.score >= ?2)) AND p.email_confidence >= ?3
         AND (?5 = 0 OR o.drafted_at IS NOT NULL)
       ORDER BY (o.status = 'approved') DESC, c.score DESC LIMIT ?4`)
-      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 5, s.send_only_drafted ? 1 : 0, s.auto_approve_tailored ? 1 : 0).all()).results;
+      .bind(s.auto_send ? 1 : 0, s.min_score, s.min_email_confidence, budget + 100, s.send_only_drafted ? 1 : 0, s.auto_approve_tailored ? 1 : 0).all()).results;
     for (const r of rows) {
       if (budget <= 0) break;
+      if (!open(r)) continue;
       if (block.blocked(r.email, r.name)) {
         await db.prepare("UPDATE outreach SET status = 'suppressed', updated_at = ?2 WHERE id = ?1").bind(r.outreach_id, now()).run();
         stats.skipped++;

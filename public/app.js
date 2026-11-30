@@ -434,7 +434,9 @@ function renderLogin(msg) {
 }
 
 const STATE_COPY = {
-  sending: ['Sending', 'live', (s) => `Emails go out every 15 minutes until ${pad(s.window.end)}:00 (${tzShort(s.window.timezone)}).`],
+  sending: ['Sending', 'live', (s) => s.window.per_recipient
+    ? `Emails go out ${pad(s.window.start)}:00–${pad(s.window.end)}:00 on each founder's own clock (unknown location: ${tzShort(s.window.timezone)}).`
+    : `Emails go out every 15 minutes until ${pad(s.window.end)}:00 (${tzShort(s.window.timezone)}).`],
   outside_window: ['Waiting for the sending window', 'paused', (s) => `It's ${s.window.local_time} ${s.window.weekday} in ${tzShort(s.window.timezone)}. Sending runs ${pad(s.window.start)}:00–${pad(s.window.end)}:00.`],
   cap_reached: ['Done for today', 'paused', (s) => `You hit today's limit of ${s.daily_cap}. Sending resumes tomorrow.`],
   paused: ['Paused', 'paused', () => 'Nothing will be sent until you resume.'],
@@ -904,7 +906,8 @@ async function renderSetup() {
       h('div', { class: 'grid-2' },
         num('daily_cap', 'Emails per day', 'Keep it under 40 to protect your Gmail', { min: 1, max: 80 }),
         num('min_score', 'Minimum match score', '0–100', { min: 0, max: 100 })),
-      text('timezone', 'Sending time zone', 'Use the founders\' time zone, for example America/New_York or Asia/Kolkata'),
+      toggle('per_recipient_time', 'Send in each founder\'s time zone', 'The hours below are read on the founder\'s own clock, from the company\'s head office. 9–12 gets the most opens.'),
+      text('timezone', 'Sending time zone', 'Used when a company\'s location is unknown, for example America/New_York'),
       h('div', { class: 'grid-2' }, num('window_start', 'Start hour', null, { min: 0, max: 23 }), num('window_end', 'End hour', null, { min: 1, max: 24 })),
       toggle('weekdays_only', 'Weekdays only'),
       toggle('auto_approve_tailored', 'Send tailored drafts without my swipe', 'Drafts written for a specific company (✎ Tailored) above the minimum score go out on their own, within the daily cap. You can still edit or skip them in Review until they are sent.'),

@@ -8,6 +8,7 @@ export const DEFAULTS = {
   window_start: 9,
   window_end: 17,
   weekdays_only: true,
+  per_recipient_time: true, // the window and weekdays are read in each founder's own time zone (company HQ); `timezone` is the fallback
   min_score: 45,
   min_email_confidence: 50,
   // Push notifications (iPhone: the installed app, iOS 16.4+). No quiet hours.
