@@ -575,11 +575,11 @@ async function draftsTodo(env, url) {
   const limit = Math.max(1, Math.min(25, Number(url.searchParams.get('limit')) || 5));
   const min = Number(url.searchParams.get('min_score') ?? 0) || 0;
   const rows = (await env.DB.prepare(`${ROW_SELECT.replace('c.created_at AS c_created,', 'c.created_at AS c_created, c.about,')}
-    WHERE (?1 = 0 OR c.pick = 1) AND c.score >= ?2 AND (
-      (o.status = 'queued' AND o.drafted_at IS NULL)
+    WHERE (?1 = 0 OR c.pick = 1 OR o.status = 'approved') AND c.score >= ?2 AND (
+      (o.status IN ('queued', 'approved') AND o.drafted_at IS NULL)
       OR (o.id IS NULL OR o.status IN ('queued', 'approved', 'skipped')) AND EXISTS (SELECT 1 FROM contacts x WHERE x.company_id = c.id AND x.linkedin IS NOT NULL AND x.li_note IS NULL AND x.li_status IS NULL)
     )
-    ORDER BY c.score DESC LIMIT ?3`).bind(picks, min, limit).all()).results;
+    ORDER BY (o.status = 'approved' AND o.drafted_at IS NULL) DESC, c.score DESC LIMIT ?3`).bind(picks, min, limit).all()).results;
   const people = await peopleFor(env, rows.map((r) => r.company_id));
   return { profile: profileForDrafts(s), leads: rows.map((r) => draftView(r, s, people.get(r.company_id))) };
 }
@@ -605,7 +605,8 @@ async function saveDraft(env, companyId, b) {
     else if (!subject || !bodyText) out.errors.push('An email draft needs both a subject and a body.');
     else if (bodyText.length > 3000 || subject.length > 150) out.errors.push('Email draft is too long (subject <= 150, body <= 3000 characters).');
     else {
-      await db.prepare('UPDATE outreach SET subject = ?2, body = ?3, drafted_at = ?4, draft_angle = ?5, updated_at = ?4 WHERE id = ?1')
+      // Approved before it had a tailored draft: back to Review, so the owner reads the final text before it sends.
+      await db.prepare("UPDATE outreach SET subject = ?2, body = ?3, drafted_at = ?4, draft_angle = ?5, updated_at = ?4, status = CASE WHEN status = 'approved' AND drafted_at IS NULL THEN 'queued' ELSE status END WHERE id = ?1")
         .bind(o.id, subject, bodyText, now, b.angle ? String(b.angle).slice(0, 300) : null).run();
       out.email = { outreach_id: o.id, saved: true };
     }
