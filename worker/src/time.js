@@ -22,6 +22,13 @@ export function startOfDayUtc(date, timeZone) {
   return new Date(Date.UTC(p.year, p.month - 1, p.day) - offsetMs);
 }
 
+// First 15-minute send tick (cron */15) at or after `now` that is inside the window on `tz`'s clock. ISO or null.
+export function nextOpen(settings, tz = settings.timezone, now = new Date()) {
+  let t = Math.ceil(now.getTime() / 9e5) * 9e5;
+  for (let i = 0; i < 8 * 96; i++, t += 9e5) if (windowState(settings, new Date(t), tz).inWindow) return new Date(t).toISOString();
+  return null;
+}
+
 // tz: whose clock to check (default the sending time zone; per-recipient sending passes the founder's).
 export function windowState(settings, now = new Date(), tz = settings.timezone) {
   const p = zonedParts(now, tz);

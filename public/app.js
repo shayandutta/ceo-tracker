@@ -763,14 +763,17 @@ async function renderStats() {
 async function renderReplies() {
   mount(h('div', { class: 'skeleton' }));
   const r = await api('/api/replies');
+  const byTime = (k) => (a, b) => String(b.outreach[k] || '').localeCompare(String(a.outreach[k] || ''));
   const groups = {
     replied: r.items.filter((it) => it.outreach.status === 'replied'),
-    waiting: r.items.filter((it) => ['sent', 'followed_up'].includes(it.outreach.status)),
+    sent: r.items.filter((it) => ['sent', 'followed_up', 'replied', 'bounced', 'failed'].includes(it.outreach.status)).sort(byTime('sent_at')),
+    scheduled: r.items.filter((it) => it.outreach.status === 'approved')
+      .sort((a, b) => (a.outreach.send_at ? 0 : 1) - (b.outreach.send_at ? 0 : 1) || String(a.outreach.send_at).localeCompare(String(b.outreach.send_at))),
     bounced: r.items.filter((it) => it.outreach.status === 'bounced'),
   };
   const tab = state.inboxTab && groups[state.inboxTab] ? state.inboxTab : 'replied';
   const tabs = h('div', { class: 'filters', role: 'group', 'aria-label': 'Conversations' },
-    [['replied', 'Replied'], ['waiting', 'Waiting'], ['bounced', 'Bounced']].map(([k, label]) =>
+    [['replied', 'Replied'], ['sent', 'Sent'], ['scheduled', 'Scheduled'], ['bounced', 'Bounced']].map(([k, label]) =>
       h('button', { 'aria-pressed': String(k === tab), onclick: () => { state.inboxTab = k; renderReplies(); } }, `${label} ${groups[k].length || ''}`.trim())));
   const row = (it) => h('button', { class: `list-item convo ${it.outreach.status === 'replied' ? 'unread' : ''}`, onclick: () => openThread(it) },
     logoTile(it.company.name),
@@ -778,16 +781,34 @@ async function renderReplies() {
       h('div', { class: 'n' }, it.contact?.name || it.contact?.first_name || it.company.name, h('span', { class: 'muted small' }, `  ${it.company.name}`)),
       h('div', { class: 'm' }, it.outreach.reply_snippet || (it.outreach.status === 'bounced' ? 'Bounced' : `You: ${it.preview?.subject || 'sent'}`))),
     h('div', { class: 'right' }, h('span', { class: 'small muted' }, ago(it.outreach.replied_at || it.outreach.sent_at || it.outreach.updated_at)), statusPill(it.outreach.status)));
+  // Sent: when it went out, on your clock. Scheduled: when it will go out, on your clock and theirs.
+  const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const theirClock = (iso, tz) => new Date(iso).toLocaleTimeString(undefined, { timeZone: tz, hour: 'numeric', minute: '2-digit' });
+  const sentRow = (it) => h('button', { class: 'list-item convo', onclick: () => (it.outreach.thread_id ? openThread(it) : openSheet(it, renderReplies)) },
+    logoTile(it.company.name),
+    h('div', { style: 'min-width:0' },
+      h('div', { class: 'n' }, it.contact?.name || it.contact?.first_name || it.company.name, h('span', { class: 'muted small' }, `  ${it.company.name}`)),
+      h('div', { class: 'm' }, it.outreach.status === 'failed' ? `Failed: ${it.outreach.error || ''}` : `${it.preview?.subject || 'Sent'} · ${it.contact?.email || ''}`)),
+    h('div', { class: 'right' }, h('span', { class: 'small muted' }, it.outreach.sent_at ? when(it.outreach.sent_at) : ''), statusPill(it.outreach.status)));
+  const schedRow = (it) => h('button', { class: 'list-item convo', onclick: () => openSheet(it, renderReplies) },
+    logoTile(it.company.name),
+    h('div', { style: 'min-width:0' },
+      h('div', { class: 'n' }, it.contact?.name || it.contact?.first_name || it.company.name, h('span', { class: 'muted small' }, `  ${it.company.name}`)),
+      h('div', { class: 'm' }, it.outreach.waits_for_draft ? 'Waits for a tailored draft (drafts run daily)'
+        : `${it.preview?.subject || ''} · ${theirClock(it.outreach.send_at, it.outreach.recipient_tz)} their time (${tzShort(it.outreach.recipient_tz)})`)),
+    h('div', { class: 'right' }, h('span', { class: 'small muted' }, it.outreach.send_at ? when(it.outreach.send_at) : '–'), statusPill('approved')));
   const EMPTY = {
     replied: ['No replies yet', 'Founders usually answer within 2–5 days. Replies land here and in Gmail.'],
-    waiting: ['Nothing waiting', 'Emails you send show up here until someone replies.'],
+    sent: ['Nothing sent yet', 'Emails show up here, newest first, the moment they go out. See Scheduled for what goes next.'],
+    scheduled: ['Nothing scheduled', 'Approve emails in Review and they line up here with their send time.'],
     bounced: ['No bounces', 'Addresses that bounce are blocked automatically and listed here.'],
   };
   const list = groups[tab];
   mount(
     h('div', { class: 'page-head' }, h('div', {}, h('div', { class: 'eyebrow' }, 'Your Gmail conversations with founders. Checked every 30 minutes.'), h('h1', {}, 'Inbox'))),
     tabs,
-    list.length ? h('div', { class: 'list' }, list.map(row))
+    tab === 'scheduled' && list.length ? h('p', { class: 'small muted', style: 'margin:0 0 8px' }, `Each email goes out at the start of the founder's working hours. Up to 2 every 15 minutes, within the daily limit.`) : null,
+    list.length ? h('div', { class: 'list' }, list.map(tab === 'sent' ? sentRow : tab === 'scheduled' ? schedRow : row))
       : h('div', { class: 'panel empty' }, h('h2', {}, EMPTY[tab][0]), h('p', {}, EMPTY[tab][1])));
 }
 

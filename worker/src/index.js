@@ -1,6 +1,6 @@
 import { loadSettings, saveSettings, renderEmail, renderFollowup, missingProfile, renderLinkedIn, DEFAULTS } from './settings.js';
 import { gmailConfigured, getAccessToken, sendMail, inspectThread, recentBounceSnippets, getThread } from './gmail.js';
-import { startOfDayUtc, windowState } from './time.js';
+import { startOfDayUtc, windowState, nextOpen } from './time.js';
 import { tzForPlace } from '../../public/tz.js';
 import { authRoute, sessionFor, googleConfigured } from './auth.js';
 import { withGmail, gmailStatus, disconnectGmail } from './gmail-connect.js';
@@ -772,8 +772,20 @@ async function replyThread(env, outreachId, b) {
 
 async function replies(env) {
   const s = await loadSettings(env.DB);
-  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status IN ('replied','bounced','sent','followed_up') ORDER BY (o.status = 'replied') DESC, COALESCE(o.replied_at, o.sent_at, o.updated_at) DESC LIMIT 150`).all()).results;
-  return { items: rows.map((r) => shape(r, s, false)) };
+  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE o.status IN ('replied','bounced','sent','followed_up','approved','failed') ORDER BY (o.status = 'replied') DESC, COALESCE(o.replied_at, o.sent_at, o.updated_at) DESC LIMIT 300`).all()).results;
+  return {
+    items: rows.map((r) => {
+      const it = shape(r, s, true);
+      if (r.status === 'approved') {
+        // Scheduled: when the send cron will first be allowed to send it (the daily cap can push it later).
+        it.outreach.waits_for_draft = Boolean(s.send_only_drafted && !r.drafted_at);
+        it.outreach.send_at = it.outreach.waits_for_draft ? null
+          : nextOpen(s, s.per_recipient_time ? recipientTz(s, r) : s.timezone);
+        it.outreach.recipient_tz = s.per_recipient_time ? recipientTz(s, r) : s.timezone;
+      }
+      return it;
+    }),
+  };
 }
 
 // ---------------------------------------------------------------- app writes
