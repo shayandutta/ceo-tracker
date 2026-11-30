@@ -113,6 +113,14 @@ Drafts are written by Claude Code on your Claude plan through a small MCP server
 
 With *Send only tailored emails* on (default), approved emails without a tailored draft wait.
 
+### What gets drafted for you
+- **New emails** for leads (picks first), answering each job's top requirements with your real projects.
+- **Follow-ups**: one tailored second email per lead, sent ~5 days later in the same thread if they didn't reply.
+- **Reply drafts**: when a founder answers, a suggested reply is waiting in the Inbox thread. You edit and send it.
+- **Apply directly**: cover notes for posted jobs, on Today. Open the job, paste the note in their form, tap Applied.
+  Job forms are never filled automatically (boards forbid bots, and your own submission reads better).
+- **Today's plan** tracks emails sent, applications, LinkedIn notes and open replies against daily targets.
+
 ### Automatic drafts every day (GitHub Actions, still your Max plan)
 `.github/workflows/draft.yml` runs after every successful *Find leads* run (and by hand from the Actions tab).
 It drafts up to 20 leads, picks first, then fills up with other leads. It only saves drafts; you still approve.
