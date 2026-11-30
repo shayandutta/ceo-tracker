@@ -114,6 +114,12 @@ async function route(req, env, url) {
   if (p === '/api/push/unsubscribe' && m === 'POST') { const b = await body(); await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?1').bind(String(b.endpoint || '')).run(); return json({ ok: true }); }
   if (p === '/api/push/test' && m === 'POST') return json(await pushAll(env, { title: 'Notifications are on', body: 'Replies, the best time to DM, the daily lead summary and problems will show up here.', url: '/#today', tag: 'test', badge: await unreadReplies(env.DB) }, { urgency: 'high' }));
   if (p === '/api/drafts/todo' && m === 'GET') return json(await draftsTodo(env, url));
+  if (p === '/api/drafts/followups' && m === 'GET') return json(await followupsTodo(env, url));
+  if (p === '/api/drafts/replies' && m === 'GET') return json(await repliesTodo(env, url));
+  if (p === '/api/drafts/apply' && m === 'GET') return json(await applyTodo(env, url));
+  if (p === '/api/apply' && m === 'GET') return json(await applyList(env));
+  const am = p.match(/^\/api\/apply\/(\d+)$/);
+  if (am && m === 'POST') return json(await applyStatus(env, Number(am[1]), await body()));
   const dm = p.match(/^\/api\/drafts\/(\d+)$/);
   if (dm && m === 'GET') return json(await draftLead(env, Number(dm[1])));
   if (dm && m === 'POST') return json(await saveDraft(env, Number(dm[1]), await body()));
@@ -130,11 +136,11 @@ async function route(req, env, url) {
 
 const ROW_SELECT = `
 SELECT o.id AS outreach_id, o.status, o.subject AS o_subject, o.body AS o_body, o.sent_at, o.followup_at,
-       o.drafted_at, o.draft_angle,
+       o.drafted_at, o.draft_angle, o.followup_body, o.reply_draft, o.reply_drafted_at,
        o.replied_at, o.reply_snippet, o.gmail_thread_id, o.gmail_message_id, o.error, o.updated_at AS o_updated,
        c.id AS company_id, c.key, c.name, c.domain, c.website, c.one_liner, c.team_size, c.stage, c.batch,
        c.location, c.hq, c.tags, c.sources, c.source_urls, c.jobs, c.salary_min, c.salary_max, c.score, c.score_reasons,
-       c.prefs, c.pick, c.created_at AS c_created,
+       c.prefs, c.pick, c.created_at AS c_created, c.apply_job_url, c.apply_note, c.apply_status,
        p.id AS contact_id, p.name AS contact_name, p.first_name, p.title AS contact_title, p.email,
        p.email_source, p.email_confidence, p.linkedin
 FROM companies c
@@ -149,6 +155,7 @@ function shape(r, settings, withPreview) {
     jobs: parse(r.jobs, []), salary_min: r.salary_min, salary_max: r.salary_max,
     score: r.score, score_reasons: parse(r.score_reasons, []), prefs: parse(r.prefs, {}), pick: Boolean(r.pick),
     created_at: r.c_created,
+    apply: r.apply_note ? { job_url: r.apply_job_url, note: r.apply_note, status: r.apply_status } : null,
   };
   const contact = r.contact_id
     ? { id: r.contact_id, name: r.contact_name, first_name: r.first_name, title: r.contact_title, email: r.email,
@@ -157,7 +164,8 @@ function shape(r, settings, withPreview) {
   const outreach = r.outreach_id
     ? { id: r.outreach_id, status: r.status, sent_at: r.sent_at, followup_at: r.followup_at, replied_at: r.replied_at,
         reply_snippet: r.reply_snippet, thread_id: r.gmail_thread_id, error: r.error, updated_at: r.o_updated,
-        custom: Boolean(r.o_subject || r.o_body), drafted_at: r.drafted_at, draft_angle: r.draft_angle }
+        custom: Boolean(r.o_subject || r.o_body), drafted_at: r.drafted_at, draft_angle: r.draft_angle,
+        followup_tailored: Boolean(r.followup_body), reply_draft: r.reply_draft || null }
     : null;
   let preview = null;
   if (withPreview && contact) {
@@ -593,6 +601,27 @@ async function saveDraft(env, companyId, b) {
       out.email = { outreach_id: o.id, saved: true };
     }
   }
+  if (b.followup_body) {
+    const text = String(b.followup_body).trim();
+    const f = await db.prepare('SELECT id, status, followup_at FROM outreach WHERE company_id = ?1').bind(companyId).first();
+    if (!f || f.status !== 'sent' || f.followup_at) out.errors.push('A follow-up can only be saved for an email that was sent and not followed up yet.');
+    else if (text.length > 1500) out.errors.push('Follow-up is too long (1500 characters at most).');
+    else { await db.prepare('UPDATE outreach SET followup_body = ?2, updated_at = ?3 WHERE id = ?1').bind(f.id, text, now).run(); out.followup = { saved: true }; }
+  }
+  if (b.reply_draft) {
+    const text = String(b.reply_draft).trim();
+    const f = await db.prepare('SELECT id, status FROM outreach WHERE company_id = ?1').bind(companyId).first();
+    if (!f || f.status !== 'replied') out.errors.push('A reply draft can only be saved for a lead that replied.');
+    else if (text.length > 4000) out.errors.push('Reply draft is too long (4000 characters at most).');
+    else { await db.prepare('UPDATE outreach SET reply_draft = ?2, reply_drafted_at = ?3, updated_at = ?3 WHERE id = ?1').bind(f.id, text, now).run(); out.reply = { saved: true }; }
+  }
+  if (b.apply_note) {
+    const note = String(b.apply_note).trim();
+    const jobUrl = String(b.apply_job_url || '').trim();
+    if (!/^https:\/\//.test(jobUrl)) out.errors.push('apply_job_url must be the https link of the posted job.');
+    else if (note.length > 2500) out.errors.push('Cover note is too long (2500 characters at most).');
+    else { await db.prepare('UPDATE companies SET apply_job_url = ?2, apply_note = ?3, apply_updated_at = ?4 WHERE id = ?1').bind(companyId, jobUrl, note, now).run(); out.apply = { saved: true }; }
+  }
   for (const li of Array.isArray(b.linkedin) ? b.linkedin : []) {
     const id = Number(li.contact_id);
     const note = String(li.note || '').trim();
@@ -605,6 +634,73 @@ async function saveDraft(env, companyId, b) {
     out.linkedin.push({ contact_id: id, saved: true });
   }
   return out;
+}
+
+// Sent emails whose follow-up is due within a day and has no tailored text yet.
+async function followupsTodo(env, url) {
+  const s = await loadSettings(env.DB);
+  const limit = Math.max(1, Math.min(25, Number(url.searchParams.get('limit')) || 10));
+  const due = new Date(Date.now() - Math.max(0, s.followup_days - 1) * 864e5).toISOString();
+  const rows = (await env.DB.prepare(`${ROW_SELECT.replace('c.created_at AS c_created,', 'c.created_at AS c_created, c.about,')}
+    WHERE o.status = 'sent' AND o.followup_at IS NULL AND o.followup_body IS NULL AND o.sent_at <= ?1
+    ORDER BY o.sent_at LIMIT ?2`).bind(due, limit).all()).results;
+  return {
+    profile: profileForDrafts(s), followup_days: s.followup_days,
+    leads: rows.map((r) => ({ ...draftView(r, s, []), sent: { at: r.sent_at, subject: r.o_subject, body: r.o_body } })),
+  };
+}
+
+// Founders who replied and have no drafted answer for their latest message. Includes the thread text.
+async function repliesTodo(env, url) {
+  const s = await loadSettings(env.DB);
+  if (!gmailConfigured(env)) return { error: 'Gmail is not connected yet.' };
+  const limit = Math.max(1, Math.min(8, Number(url.searchParams.get('limit')) || 5));
+  const rows = (await env.DB.prepare(`${ROW_SELECT.replace('c.created_at AS c_created,', 'c.created_at AS c_created, c.about,')}
+    WHERE o.status = 'replied' AND o.gmail_thread_id IS NOT NULL AND (o.reply_drafted_at IS NULL OR o.reply_drafted_at < o.replied_at)
+    ORDER BY o.replied_at DESC LIMIT ?1`).bind(limit).all()).results;
+  const token = await getAccessToken(env);
+  const leads = [];
+  for (const r of rows) {
+    const messages = await getThread(env, token, r.gmail_thread_id).catch(() => null);
+    if (!messages?.length) continue;
+    if (messages.at(-1).mine) continue; // you already answered the latest message
+    leads.push({ ...draftView(r, s, []), thread: messages.map((m) => ({ from: m.mine ? 'you' : m.from, date: m.date, text: m.text })) });
+  }
+  return { profile: profileForDrafts(s), leads };
+}
+
+// Posted jobs that fit (open to 1-2 yrs, remote and open to your country) with no cover note yet.
+async function applyTodo(env, url) {
+  const s = await loadSettings(env.DB);
+  const limit = Math.max(1, Math.min(25, Number(url.searchParams.get('limit')) || 10));
+  const rows = (await env.DB.prepare(`${ROW_SELECT.replace('c.created_at AS c_created,', 'c.created_at AS c_created, c.about,')}
+    WHERE c.apply_note IS NULL AND c.apply_status IS NULL AND c.jobs LIKE '%"url"%'
+      AND (c.jobs LIKE '%"fit":"good"%' OR c.jobs LIKE '%"fit":"ok"%')
+      AND (o.id IS NULL OR o.status NOT IN ('replied', 'bounced', 'suppressed'))
+    ORDER BY c.pick DESC, c.score DESC LIMIT ?1`).bind(limit * 3).all()).results;
+  const leads = [];
+  for (const r of rows) {
+    const v = draftView(r, s, []);
+    v.jobs = v.jobs.filter((j) => j.url && /^https:/.test(j.url) && ['good', 'ok'].includes(j.fit) && !/news\.ycombinator\.com/.test(j.url));
+    if (v.jobs.length) leads.push(v);
+    if (leads.length >= limit) break;
+  }
+  return { profile: profileForDrafts(s), leads };
+}
+
+// The app's "Apply directly" list: a cover note is ready, you haven't applied or skipped yet.
+async function applyList(env) {
+  const s = await loadSettings(env.DB);
+  const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE c.apply_note IS NOT NULL ORDER BY c.apply_status IS NOT NULL, c.pick DESC, c.score DESC LIMIT 100`).all()).results;
+  const today = new Date().toISOString().slice(0, 10);
+  const done = await env.DB.prepare("SELECT COUNT(*) AS n FROM companies WHERE apply_status = 'applied' AND apply_updated_at >= ?1").bind(today).first();
+  return { items: rows.map((r) => shape(r, s, false)), applied_today: done?.n || 0 };
+}
+
+async function applyStatus(env, id, b) {
+  const status = ['applied', 'skipped'].includes(b.status) ? b.status : null;
+  await env.DB.prepare('UPDATE companies SET apply_status = ?2, apply_updated_at = ?3 WHERE id = ?1').bind(id, status, nowIso()).run();
+  return { ok: true, status };
 }
 
 async function linkedinStatus(env, id, b) {
@@ -640,7 +736,7 @@ async function readThread(env, outreachId) {
   const waiting = ['sent', 'followed_up'].includes(r.status);
   const t = waiting ? await inspectThread(env, token, r.gmail_thread_id).catch(() => null) : null;
   if (t) await applyThreadState(env, r, t);
-  return { outreach_id: r.outreach_id, company: r.name, to: r.email, first_name: r.first_name, status: t?.state === 'replied' ? 'replied' : r.status, messages };
+  return { outreach_id: r.outreach_id, company: r.name, to: r.email, first_name: r.first_name, status: t?.state === 'replied' ? 'replied' : r.status, messages, reply_draft: r.reply_draft || null };
 }
 
 async function replyThread(env, outreachId, b) {
@@ -661,7 +757,7 @@ async function replyThread(env, outreachId, b) {
   // Reply to whoever wrote last from their side (a founder may answer from another address).
   const fromAddr = theirs?.from?.match(/<([^>]+)>/)?.[1] || theirs?.from || r.email;
   const sent = await sendMail(env, token, { to: fromAddr, subject, body: text, threadId: r.gmail_thread_id, inReplyTo: last?.message_id || r.gmail_message_id });
-  await env.DB.prepare('UPDATE outreach SET updated_at = ?2 WHERE id = ?1').bind(outreachId, nowIso()).run();
+  await env.DB.prepare('UPDATE outreach SET reply_draft = NULL, updated_at = ?2 WHERE id = ?1').bind(outreachId, nowIso()).run();
   return { ok: true, id: sent.id, to: fromAddr };
 }
 
@@ -782,7 +878,10 @@ async function sendTick(env, { manual }) {
         continue;
       }
       if (block.blocked(r.email, r.name)) { stats.skipped++; continue; }
-      const body = renderFollowup(s, r, { first_name: r.first_name });
+      // Wait up to 2 extra days for a tailored follow-up, then fall back to the template.
+      const graceOver = Date.parse(r.sent_at) <= Date.now() - (s.followup_days + 2) * 864e5;
+      if (!r.followup_body && s.send_only_drafted && !graceOver) continue;
+      const body = r.followup_body || renderFollowup(s, r, { first_name: r.first_name });
       const subject = /^re:/i.test(r.o_subject || '') ? r.o_subject : `Re: ${r.o_subject || renderEmail(s, r, r).subject}`;
       try {
         await sendMail(env, token, { to: r.email, subject, body, threadId: r.gmail_thread_id, inReplyTo: r.gmail_message_id });

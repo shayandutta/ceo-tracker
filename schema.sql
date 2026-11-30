@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS companies (
   website       TEXT,
   one_liner     TEXT,
   about         TEXT,                        -- longer description from the sources, for tailored drafts
+  apply_job_url TEXT,                        -- posted job to apply to through its own form
+  apply_note    TEXT,                        -- cover note written for that exact job
+  apply_status  TEXT,                        -- NULL | applied | skipped
+  apply_updated_at TEXT,
   team_size     INTEGER,
   stage         TEXT,
   batch         TEXT,
@@ -58,6 +62,9 @@ CREATE TABLE IF NOT EXISTS outreach (
   reply_seen_at    TEXT,                     -- when you opened the reply in the app (unread badge)
   drafted_at       TEXT,                     -- set when a tailored draft was saved (Claude Code via MCP)
   draft_angle      TEXT,                     -- one line: why this company, which of your projects fits
+  followup_body    TEXT,                     -- tailored follow-up (Claude Code), else the template
+  reply_draft      TEXT,                     -- suggested answer to a founder's reply; you send it from the app
+  reply_drafted_at TEXT,
   gmail_thread_id  TEXT,
   gmail_message_id TEXT,                     -- RFC Message-ID header, for threading the follow-up
   sent_at          TEXT,

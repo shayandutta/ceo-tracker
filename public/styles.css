@@ -605,3 +605,8 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--g
   .wk-bars { height: 120px; }
   .wk-l { font-size: 10.5px; }
 }
+
+/* Apply directly */
+.apply-item { border-top: 1px solid var(--line, rgba(127,127,127,.2)); padding: 8px 0; }
+.apply-item summary { cursor: pointer; }
+.apply-note { white-space: pre-wrap; font: inherit; font-size: .9em; margin: 8px 0; padding: 10px; border-radius: 10px; background: var(--soft, rgba(127,127,127,.08)); }

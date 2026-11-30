@@ -163,3 +163,8 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
 - Email gap (2026-11-30): `fetcher/sources/site.js` reads emails in job posts and on company sites (home/about/team/
   careers/contact, robots.txt respected, cached a week) and strict founder names from about/team pages. A first@domain
   guess for an early startup with unknown size now scores 52 (sendable at the default 50). Contact lookups 300/run.
+- Follow-ups, replies, apply list (2026-11-30, deployed): migration `migrations/2026-11-30-followups-replies-apply.sql`
+  (applied to remote D1). MCP tools list_followups_to_draft / list_replies_to_draft / list_jobs_to_apply; save_draft
+  takes followup_body, reply_draft, apply_job_url + apply_note. Send tick uses the tailored follow-up, waiting up to
+  followup_days+2 for one. Inbox prefills the reply draft. Today shows "Apply directly" (owner applies on the
+  company form; never automated). draft.yml also runs every 4h for replies + follow-ups only.

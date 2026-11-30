@@ -468,6 +468,29 @@ async function renderToday() {
   }).catch(() => picksStrip.remove());
   const approved = s.counts.approved || 0;
 
+  // Posted jobs with a cover note ready: you apply on their own form (job boards forbid bots), then mark it.
+  const applySection = h('section', { class: 'panel stack apply-list' });
+  api('/api/apply').then((r) => {
+    const open = r.items.filter((it) => !it.company.apply.status);
+    if (!open.length) { applySection.remove(); return; }
+    applySection.replaceChildren(
+      h('div', { class: 'row' }, h('h2', { class: 'section-title' }, 'Apply directly'), h('span', { class: 'spacer' }),
+        h('span', { class: 'small muted' }, `${r.applied_today} applied today · ${open.length} ready`)),
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Open the job, paste the note into their form, attach your resume, then tap Applied.'),
+      ...open.slice(0, 10).map((it) => {
+        const a = it.company.apply;
+        const row = h('details', { class: 'apply-item' },
+          h('summary', {}, h('b', {}, it.company.name), ' · ', (it.company.jobs.find((j) => j.url === a.job_url)?.title) || 'Open role'),
+          h('pre', { class: 'apply-note' }, a.note),
+          h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+            h('a', { class: 'btn primary', href: a.job_url, target: '_blank', rel: 'noopener' }, 'Open job'),
+            h('button', { class: 'btn', onclick: () => copyText(a.note, 'Note copied') }, 'Copy note'),
+            h('button', { class: 'btn', onclick: (e) => act(e.currentTarget, () => api(`/api/apply/${it.company.id}`, { method: 'POST', body: { status: 'applied' } }), 'Marked applied').then(() => row.remove()) }, 'Applied'),
+            h('button', { class: 'btn ghost', onclick: (e) => act(e.currentTarget, () => api(`/api/apply/${it.company.id}`, { method: 'POST', body: { status: 'skipped' } }), 'Skipped').then(() => row.remove()) }, 'Skip')));
+        return row;
+      }));
+  }).catch(() => applySection.remove());
+
   mount(
     h('div', { class: 'page-head' }, h('div', {},
       h('div', { class: 'eyebrow' }, `${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })} · ${waiting ? `${waiting} waiting for review` : 'all caught up'}`),
@@ -484,6 +507,7 @@ async function renderToday() {
           h('span', { class: 'spacer' }), h('span', { class: 'pill plain' }, s.auto_send ? 'Auto-send on' : 'You approve each email')),
         h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: `width:${pct}%` })))),
     picksStrip,
+    applySection,
     h('section', { class: 'stats' },
       h('a', { class: 'stat', href: '#review' }, h('span', { class: 'v' }, waiting), h('span', { class: 'k' }, 'waiting for your review')),
       h('a', { class: 'stat', href: '#leads', onclick: () => { state.leadsFilter = 'approved'; } }, h('span', { class: 'v' }, approved), h('span', { class: 'k' }, 'approved, sending soon')),
@@ -764,6 +788,9 @@ async function openThread(it) {
     h('div', { class: 'b-text' }, m.text),
     m.quoted ? h('details', { class: 'b-quoted' }, h('summary', {}, 'Show earlier text'), h('pre', {}, m.quoted)) : null));
   const box = h('textarea', { id: 'reply-box', rows: 4, placeholder: `Reply to ${t.first_name || t.company}…`, 'aria-label': 'Your reply' });
+  // A reply drafted by Claude Code: prefilled, you read, edit and send it yourself.
+  const lastTheirs = t.messages.length && !t.messages.at(-1).mine;
+  if (t.reply_draft && lastTheirs) box.value = t.reply_draft;
   const send = h('button', { class: 'btn primary', type: 'submit' }, 'Send reply');
   const form = h('form', { class: 'composer', onsubmit: async (e) => {
     e.preventDefault();
@@ -774,6 +801,7 @@ async function openThread(it) {
   body.replaceChildren(h('div', { class: 'thread' },
     h('header', { class: 'thread-head' }, logoTile(t.company), h('div', {}, h('h2', {}, t.company), h('div', { class: 'small muted' }, t.to)), statusPill(t.status)),
     h('div', { class: 'bubbles' }, bubbles),
+    t.reply_draft && lastTheirs ? h('p', { class: 'small muted', style: 'margin:0 0 6px' }, '✎ Drafted reply below. Read it and edit before you send.') : null,
     form));
   body.querySelector('.bubbles')?.lastElementChild?.scrollIntoView({ block: 'end' });
 }
