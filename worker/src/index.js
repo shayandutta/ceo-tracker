@@ -476,10 +476,11 @@ async function stats(env) {
 
 async function queue(env, url) {
   const s = await loadSettings(env.DB);
-  const min = Number(url.searchParams.get('min_score') ?? s.min_score) || 0;
   const status = url.searchParams.get('status') === 'approved' ? 'approved' : 'queued';
   const picks = url.searchParams.get('picks') === '1' ? 1 : 0;
   const drafted = url.searchParams.get('drafted') === '1' ? 1 : 0;
+  // A tailored draft was written on purpose (picks are often tiny, unfunded startups that score low): show them all.
+  const min = drafted ? 0 : Number(url.searchParams.get('min_score') ?? s.min_score) || 0;
   const cond = 'o.status = ?1 AND c.score >= ?2 AND (?3 = 0 OR c.pick = 1) AND (?4 = 0 OR o.drafted_at IS NOT NULL)';
   const rows = (await env.DB.prepare(`${ROW_SELECT} WHERE ${cond} ORDER BY (o.drafted_at IS NOT NULL) DESC, c.score DESC LIMIT 40`).bind(status, min, picks, drafted).all()).results;
   const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach o JOIN companies c ON c.id = o.company_id WHERE ${cond}`).bind(status, min, picks, drafted).first();
