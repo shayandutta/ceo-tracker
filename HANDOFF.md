@@ -119,6 +119,12 @@ Everything is deployed and running on its own. Nothing needs setting up on a new
   window 9-17 America/New_York, weekdays, not paused, min_salary_usd 14400, require_money_signal false,
   send_only_drafted true, auto_send off, auto_approve_tailored off (owner approves every email), resume_link =
   the latest Drive PDF, LinkedIn = shayandutta10, my_projects has 6 entries incl. finalshot and backlens.
+- **Per-recipient send time (2026-11-30, committed, deploy pending owner's yes):** `per_recipient_time` (default on)
+  reads the window and weekdays on the founder's clock via `tzForPlace(hq || location)`, fallback `timezone`.
+  At most 2 sends per 15-min tick. Daily cap still counts by the `timezone` day.
+- **Blocker (2026-11-30):** GitHub Actions won't start any job on the `shayandutta` account: "recent account payments
+  have failed or your spending limit needs to be increased". Find leads failed Nov 26-29 (secrets were missing until
+  Nov 29 23:26 UTC) and the manual run on Nov 30 hit the billing lock. Live D1 still holds the Nov 25 data (424 leads).
 - **Send ramp:** cap 15/day from 2026-11-30. On or after 2026-12-07, if the bounce rate is under 5%, raise
   `daily_cap` to 25 and tell the owner.
 - **Last full dry run (2026-11-30):** 926 leads kept, 155 with an email, 452 picks.
