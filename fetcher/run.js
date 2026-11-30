@@ -16,6 +16,8 @@ import { atsJobs, atsFromLinks, atsLinks } from './sources/ats.js';
 import { apolloDiscover, apolloFoundersAt, apolloEnrich, apolloBlocked } from './sources/apollo.js';
 import { productHunt } from './sources/producthunt.js';
 import { launchHn, speedrun, formD } from './sources/founders.js';
+import { ccCompanies } from './sources/commoncrawl.js';
+import { indiaFunding } from './sources/indiafunding.js';
 import { hunterFind, patternGuess } from './emails.js';
 import { siteContacts } from './sources/site.js';
 
@@ -38,6 +40,7 @@ const LIMITS = {
   atsProbes: Number(process.env.ATS_PROBES || 250), // companies with no job list: probe their Ashby/Greenhouse/Lever/Workable board (cached 3 days)
   ycJobTexts: Number(process.env.YC_JOB_TEXTS || 200), // YC job descriptions read for leads whose region is not stated (cached a week)
   contactLookups: Number(process.env.CONTACT_LOOKUPS || 300),
+  ccBoards: Number(process.env.CC_BOARDS || 1000), // Common Crawl Ashby/Greenhouse boards read per run (rotates daily, cached 3 days)
   siteVisits: Number(process.env.SITE_VISITS || 300), // company websites read for emails + founder names (cached a week)
   domainGuesses: Number(process.env.DOMAIN_GUESSES || 250),
 };
@@ -108,6 +111,8 @@ async function main() {
   await grab('launchhn', () => launchHn());
   await grab('speedrun', speedrun);
   await grab('formd', () => formD());
+  await grab('commoncrawl', () => ccCompanies({ limit: LIMITS.ccBoards }));
+  await grab('indiafunding', () => indiaFunding({ days: 30 }));
 
   // ---- 2. Give board companies a domain, then merge duplicates across sources
   const noDomain = collected.filter((c) => !c.domain);
@@ -116,7 +121,7 @@ async function main() {
   await pool(uniqueNames, 4, async (n) => { const d = await guessDomain(n); if (d) nameToDomain.set(n, d); });
   for (const c of noDomain) { const d = nameToDomain.get(c.name); if (d && !isGenericDomain(d)) { c.domain = d; c.website = `https://${d}`; } }
   // Launches carry no remote/pay info: read their job board before the hard filters decide.
-  const FOUNDER_FIRST = ['producthunt', 'launchhn', 'speedrun', 'formd'];
+  const FOUNDER_FIRST = ['producthunt', 'launchhn', 'speedrun', 'formd', 'indiafunding'];
   await atsJobs(collected.filter((c) => c.sources.some((x) => FOUNDER_FIRST.includes(x)) && c.domain), Number(process.env.FOUNDER_ATS_PROBES || 300));
 
   const byKey = new Map();

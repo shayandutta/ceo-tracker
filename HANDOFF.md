@@ -168,3 +168,6 @@ GitHub Actions (daily 01:30 UTC + manual)   Cloudflare Worker (free)            
   takes followup_body, reply_draft, apply_job_url + apply_note. Send tick uses the tailored follow-up, waiting up to
   followup_days+2 for one. Inbox prefills the reply draft. Today shows "Apply directly" (owner applies on the
   company form; never automated). draft.yml also runs every 4h for replies + follow-ups only.
+- Sources added 2026-11-30: Common Crawl (`commoncrawl.js`, reads the URL index from data.commoncrawl.org since
+  index.commoncrawl.org robots.txt forbids the CDX API; CC_BOARDS boards a day, rotating) and Indian funding news
+  (`indiafunding.js`: Entrackr, Inc42, YourStory RSS; job boards probed before filters).
